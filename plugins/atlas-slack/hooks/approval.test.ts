@@ -349,7 +349,7 @@ test('a waiver cannot be forged by the message text or a comm id', async () => {
 
 // ---- the card under an organization's policy tier: after «Send» the card leaves its mark ----
 
-const DECISION = { t: '0123456789abcdef.' + 'a'.repeat(32), p: 'default', v: '0.8.3' }
+const DECISION = { t: '0123456789abcdef.' + 'a'.repeat(32), p: 'default', v: '0.8.4' }
 const SEND_DECIDED = { ...SEND, provenance: { ...SEND.provenance, decision: DECISION } }
 type Run = { argv: readonly string[]; init?: { stdin?: string } }
 const ran = (exitCode = 0, stdout = '{"ok": true, "code": "marked"}') =>

@@ -339,7 +339,7 @@ The skill carries the minimal form (`{"comm_id": …}`; `cls` now derived from `
 
 ## CARD-001 — a core send asks twice under an organization's policy tier
 
-**Severity:** Medium · **Status:** Fix prepared, not released · **Reported:** 2026-12-07
+**Severity:** Medium · **Status:** Resolved for core sends (0.8.4); open for transitional writes · **Reported:** 2026-12-07 · **Fixed:** 2026-12-07
 
 ### Symptom
 
@@ -353,4 +353,4 @@ Reproduced with a lab plugin on Claude Code 2.1.325, 2.1.328, 2.1.332 and 2.1.33
 
 ### Resolution
 
-`CHANGELOG.md`, Unreleased: the card's mark and a PermissionRequest hook. Open: transitional writes and a `decision_fallback` profile still ask twice under a policy tier; the stock dialog is drawn for a moment before the hook's answer closes it.
+`CHANGELOG.md`, 0.8.4: the card's mark and a PermissionRequest hook. Open: transitional writes and a `decision_fallback` profile still ask twice under a policy tier; the stock dialog is drawn for a moment before the hook's answer closes it.
