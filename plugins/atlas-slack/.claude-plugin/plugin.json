@@ -36,6 +36,17 @@
           }
         ]
       }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "mcp__plugin_atlas-slack.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/mcp-slack-gate.py\" --permission-request"
+          }
+        ]
+      }
     ]
   }
 }

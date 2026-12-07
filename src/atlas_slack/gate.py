@@ -10,12 +10,17 @@ The Claude Code hook (`plugins/atlas-slack/hooks/mcp-slack-gate.py`) is a thin
 wrapper around `run_cc_hook()`. Mapping: allow → allow; refuse → deny (reason
 shown to Claude); needs-human → ask with the full provenance as the reason —
 and, for the core path, a one-time decision token in `updatedInput`.
+
+The same script has two more modes for the approval card under an organization's policy tier:
+`--card-approved` (the card's mark after «Send», `run_card_approved()`) and `--permission-request`
+(the PermissionRequest hook, `run_cc_permission_request()`).
 """
 
 from __future__ import annotations
 
 import json
 import sys
+import time
 
 from atlas_slack import decision as decision_mod
 from atlas_slack.core import evaluate_with_journal, record_call
@@ -327,6 +332,106 @@ def run_cc_hook() -> None:
     except Exception as e:  # never crash the hook: a crash would let the call through the normal flow
         out = _emit("ask", f"atlas-slack gate error ({type(e).__name__}: {e}) — confirm manually")
     print(json.dumps(out, ensure_ascii=False))
+
+
+# ------------------------------------------------------------------- the card under a policy tier
+# Where an organization's policy tier is seated (managed settings, a Team or Enterprise sign-in), Claude
+# Code's built-in `sec-default` holds a PreToolUse hook's `ask` over the `allow` that a person's hooks
+# module answers at `tool.check`. The card (hooks/approval.tsx) is such a module: after «Send» on the card
+# the engine raised the stock dialog for the same call — two questions for one send (seen 2026-12-07).
+# The engine consults PermissionRequest hooks for that second question. So the card leaves a mark for
+# the decision it approved, and the PermissionRequest hook answers `allow` for a call that carries it.
+# The mark changes nothing where no policy tier is seated: there the card's `allow` stands and nothing asks.
+# Its cost there is one short python process per core send, before the card's `allow`.
+#
+# The `decision_fallback` profile gets neither a mark nor an answer. There the PreToolUse hook writes no
+# token into the call, so a `provenance.decision` that reaches these functions came from the caller, not
+# from the hook. Under a policy tier such a profile still asks twice.
+
+# Between «Send» on the card and the engine's permission request lie milliseconds. The window only
+# bounds how long a mark that nothing took stays usable.
+CARD_MARK_MAX_AGE_S = 120
+
+
+def _decision_of(tool_input: dict):
+    prov = tool_input.get("provenance") if isinstance(tool_input, dict) else None
+    return prov.get("decision") if isinstance(prov, dict) else None
+
+
+def card_approved(data: dict, profile=None) -> dict:
+    """The card's word that the person answered «Send» for one decision: `{"decision": {"t": …}}`.
+
+    Marks the decision row in the journal. Refuses a token this door did not issue, a used one and an
+    expired one: a mark is only ever set beside a live decision."""
+    token = decision_mod.token_of(data.get("decision") if isinstance(data, dict) else None)
+    if not token:
+        return {"ok": False, "code": "no_decision"}
+    profile = profile or load_profile()
+    if profile.decision_fallback:
+        return {"ok": False, "code": "fallback_profile"}
+    try:
+        journal = open_journal(profile.journal_dir)
+        row = journal.get_decision(token)
+        if row is None:
+            return {"ok": False, "code": "decision_unknown"}
+        if row["consumed_at"] is not None:
+            return {"ok": False, "code": "decision_already_used"}
+        if time.time() - row["issued_at"] > decision_mod.DECISION_MAX_AGE_S:
+            return {"ok": False, "code": "decision_expired"}
+        journal.mark_card_approved(token)
+    except JournalUnavailable as e:
+        return {"ok": False, "code": "journal_unavailable", "detail": str(e)}
+    return {"ok": True, "code": "marked"}
+
+
+def permission_request_output(data: dict, profile=None) -> dict | None:
+    """Claude Code PermissionRequest answer for one hook payload.
+
+    `allow` only for a core send whose decision the card already approved: the token covers the call as
+    it stands now (same text, target, voice, class), its row is unused and inside its window, and the
+    card's mark is there and fresh. The mark is taken: one «Send», one answer. In every other case None —
+    the hook prints nothing and the stock dialog asks the person."""
+    tool_name = data.get("tool_name", "") or ""
+    tool_input = data.get("tool_input") or {}
+    if tool_name.split("__")[-1] != "slack_api" or not isinstance(tool_input, dict):
+        return None
+    decision = _decision_of(tool_input)
+    token = decision_mod.token_of(decision)
+    if not token:
+        return None
+    profile = profile or load_profile()
+    if profile.decision_fallback:
+        return None
+    v, journal = verdict_for(tool_input, profile, record_sighting=False)
+    if v.decision != NEEDS_HUMAN or v.route != "core" or journal is None:
+        return None
+    dc = decision_mod.check(decision, v.op_hash, journal, profile.journal_dir, False)
+    if not dc.ok:
+        return None
+    if not journal.take_card_approved(token, CARD_MARK_MAX_AGE_S):
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
+
+
+def run_cc_permission_request() -> None:
+    """PermissionRequest hook entry. Any failure prints nothing: the stock dialog then asks, as before."""
+    try:
+        data = json.load(sys.stdin)
+        out = permission_request_output(data if isinstance(data, dict) else {})
+    except Exception:
+        return
+    if out is not None:
+        print(json.dumps(out, ensure_ascii=False))
+
+
+def run_card_approved() -> int:
+    """`--card-approved` entry, run by the card after «Send». Prints `{ok, code}`; exit 0 when marked."""
+    try:
+        out = card_approved(json.load(sys.stdin))
+    except Exception as e:
+        out = {"ok": False, "code": "error", "detail": f"{type(e).__name__}: {e}"}
+    print(json.dumps(out, ensure_ascii=False))
+    return 0 if out.get("ok") else 1
 
 
 def main(argv: list[str] | None = None) -> int:

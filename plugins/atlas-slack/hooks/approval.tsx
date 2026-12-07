@@ -31,8 +31,17 @@
  * before the call means nothing reaches Slack. Any failure of the mod falls back to
  * the stock dialog (`next(e)` replay), never to an allow. Reads and transitional
  * writes are untouched. A native notification goes out before the dialog.
+ *
+ * Under an organization's policy tier (managed settings, a Team or Enterprise sign-in) the
+ * engine's built-in sec-default holds the PreToolUse hook's `ask` over this module's `allow`
+ * and raises the stock dialog after the card: two questions for one send (seen 2026-12-07).
+ * So after «Send» on a core card the module leaves a mark for the decision it approved
+ * (`mcp-slack-gate.py --card-approved`), and the plugin's PermissionRequest hook answers that
+ * second question for a call that carries the mark. A mark that cannot be left costs nothing
+ * but the second question. A transitional write has no decision to mark: there the second
+ * question stays.
  */
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 const SLACK_API = 'mcp__plugin_atlas-slack_atlas-slack__slack_api'
 export const HEADER = 'Slack'
@@ -107,7 +116,7 @@ type SlackInput = {
     ts?: unknown; user?: unknown; file?: unknown; content?: unknown; filename?: unknown; title?: unknown
     initial_comment?: unknown; attribution?: unknown; file_uploads?: unknown[]
   }
-  provenance?: { comm_id?: string; checks?: Record<string, unknown>; sources?: unknown[]; origin?: string; resend?: boolean }
+  provenance?: { comm_id?: string; checks?: Record<string, unknown>; sources?: unknown[]; origin?: string; resend?: boolean; decision?: unknown }
 }
 
 /** The gate's prompt without the engine's own prefix, split into its lines. */
@@ -359,6 +368,20 @@ export function cardLang(card: string): Lang {
   return card.endsWith(L.ru.ask!) || card.endsWith(L.ru.doAsk!) ? 'ru' : 'en'
 }
 
+export const MARK_MODE = '--card-approved'
+
+/** The card's word to the door that «Send» was answered for this decision. Best effort: the journal
+ *  refuses a token it does not know; without the mark a policy tier's second question still asks. */
+async function leaveCardMark($: EngineInterface, decision: unknown): Promise<void> {
+  if (decision === undefined || decision === null) return
+  try {
+    await $.process.run(['python3', `${$.plugin.root}/hooks/mcp-slack-gate.py`, MARK_MODE],
+      { stdin: JSON.stringify({ decision }), timeoutMs: 10000 })
+  } catch {
+    // no mark: the stock dialog asks a second time where a policy tier holds the hook's ask
+  }
+}
+
 export const register: Register = on => {
   let lastLang: Lang = 'en'
   on('tool.check', { tool: SLACK_API }, async ($, e, next) => {
@@ -391,6 +414,7 @@ export const register: Register = on => {
       return { decision: 'deny', reason: t.denyDismissed! }
     }
     if (answer === (core ? t.yes : t.do)) {
+      if (core) await leaveCardMark($, input.provenance?.decision)
       return { decision: 'allow', reason: 'atlas-slack: approved on the card' }
     }
     if (answer === t.no || answer.trim() === '') {

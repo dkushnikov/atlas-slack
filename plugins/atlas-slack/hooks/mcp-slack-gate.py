@@ -14,6 +14,14 @@ server and the library `Door` use):
                 tool with that input only after the human approves.
 - every other write → "ask", flagged "transitional" (0.4.0 semantics).
 
+Two more modes, for the approval card under an organization's policy tier:
+
+- `--card-approved`       run by the card (hooks/approval.tsx) after «Send»: stdin `{"decision": {...}}`,
+                          the journal marks that decision as approved on the card.
+- `--permission-request`  the PermissionRequest hook: answers `allow` for a core send whose decision
+                          carries that mark and still covers the call; prints nothing otherwise, and
+                          the stock dialog asks.
+
 Import path: when this file sits in a source checkout (`<repo>/plugins/atlas-slack/hooks/`)
 the checkout's `src/` is preferred — so `claude --plugin-dir <worktree>/plugins/atlas-slack`
 gates with the worktree's code, not the installed package. In the plugin
@@ -31,13 +39,28 @@ _SRC = Path(__file__).resolve().parents[3] / "src"
 if (_SRC / "atlas_slack" / "gate.py").is_file():
     sys.path.insert(0, str(_SRC))
 
+MODE = ("--permission-request" if "--permission-request" in sys.argv[1:]
+        else "--card-approved" if "--card-approved" in sys.argv[1:] else "")
+
 try:
     from atlas_slack.gate import run_cc_hook
+    if MODE:
+        from atlas_slack.gate import run_card_approved, run_cc_permission_request
 except Exception as e:  # core not importable → never silently allow
+    if MODE == "--permission-request":
+        sys.exit(0)             # no answer: the stock dialog asks the person
+    if MODE == "--card-approved":
+        print(json.dumps({"ok": False, "code": "gate_unavailable", "detail": f"{type(e).__name__}: {e}"}))
+        sys.exit(1)
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "ask",
         "permissionDecisionReason": f"atlas-slack gate unavailable ({type(e).__name__}: {e}) — confirm manually"}}))
     sys.exit(0)
 
 if __name__ == "__main__":
-    run_cc_hook()
+    if MODE == "--permission-request":
+        run_cc_permission_request()
+    elif MODE == "--card-approved":
+        sys.exit(run_card_approved())
+    else:
+        run_cc_hook()

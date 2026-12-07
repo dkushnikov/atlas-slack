@@ -4,7 +4,7 @@ Slack for one person and their agent, with a decision per operation: one gateway
 
 ## Quick reference
 
-- **Type:** plugin (MCP server + two PreToolUse hooks + a Claude Code mod + two skills: `atlas-slack`, `atlas-slack-setup`)
+- **Type:** plugin (MCP server + two PreToolUse hooks + a PermissionRequest hook + a Claude Code mod + two skills: `atlas-slack`, `atlas-slack-setup`)
 - **Marketplace:** `atlas-slack` (`.claude-plugin/marketplace.json`) → plugin `plugins/atlas-slack`
 - **MCP tools:** 2 — `slack_api` (gateway for every Web API method, plus the local pseudo-methods `_rights`, `_comm_id`, `_reconcile`) and `slack_download` (file bytes)
 - **Stack:** Python 3.12+, FastMCP, slack_sdk, PyYAML · the mod in TypeScript (`hooks/approval.tsx`, bun tests)
@@ -39,7 +39,7 @@ claude plugin test plugins/atlas-slack
 
 # Plugin manifest and layout
 claude plugin validate plugins/atlas-slack
-claude --plugin-dir plugins/atlas-slack plugin details atlas-slack   # → Hooks (1) · Skills (1) · MCP servers (1)
+claude --plugin-dir plugins/atlas-slack plugin details atlas-slack   # → Skills (2) · Hooks (2: PreToolUse, PermissionRequest) · MCP servers (1)
 
 # Private-token scan (also in CI and in the pre-push hook)
 python3 tests/test_no_private_tokens.py            # tracked files
@@ -52,9 +52,9 @@ This repository is public: no personal names, home paths, private project refere
 
 ## Plugin layout
 
-`plugins/atlas-slack/.claude-plugin/plugin.json` — the single manifest, hooks inline · `hooks/mcp-slack-gate.py` and `hooks/bash-slack-gate.py` (the two PreToolUse gates) · `hooks/hooks.json` → `modules: [./approval.tsx]` — the function-hooks module (Claude Code mod, 2.1.314+): `tool.check` on `slack_api` turns the stock JSON permission dialog for a core send into one `$.ui.ask` card (to · format · when / from / text / the door line / checks declared / not checked · Send/No) plus a native notification; any failure falls back to the stock dialog · `.mcp.json` · `skills/atlas-slack/SKILL.md`.
+`plugins/atlas-slack/.claude-plugin/plugin.json` — the single manifest, hooks inline · `hooks/mcp-slack-gate.py` and `hooks/bash-slack-gate.py` (the two PreToolUse gates) · `hooks/hooks.json` → `modules: [./approval.tsx]` — the function-hooks module (Claude Code mod, 2.1.314+): `tool.check` on `slack_api` turns the stock JSON permission dialog for a core send into one `$.ui.ask` card (to · format · when / from / text / the door line / checks declared / not checked · Send/No) plus a native notification; any failure falls back to the stock dialog; after «Send» on a core card it leaves the card's mark (`mcp-slack-gate.py --card-approved`), which the PermissionRequest hook of the same script answers on under an organization's policy tier · `.mcp.json` · `skills/atlas-slack/SKILL.md`.
 
-Two loaders read plugins differently: a marketplace install reads `plugins/atlas-slack/.claude-plugin/plugin.json`; `--plugin-dir` reads the same file but ignores a root-level one. After any layout change check both commands above, and after install `claude plugin details atlas-slack@atlas-slack` → Hooks (1) · Skills (1).
+Two loaders read plugins differently: a marketplace install reads `plugins/atlas-slack/.claude-plugin/plugin.json`; `--plugin-dir` reads the same file but ignores a root-level one. After any layout change check both commands above, and after install `claude plugin details atlas-slack@atlas-slack` → Skills (2) · Hooks (2).
 
 ## Token and profile setup
 
@@ -65,7 +65,9 @@ Tokens live in the **shell environment** (`~/.zshenv` or equivalent), never in `
 Two PreToolUse hooks ship inside the plugin:
 
 - **`mcp-slack-gate.py`** — matcher `mcp__plugin_atlas-slack.*`: a thin adapter over `atlas_slack.gate`. Reads → allow; a core send → ask with a one-time decision token in `updatedInput`; a transitional write → ask; refusals → deny with the reason. If the package cannot be imported (`slack_sdk`, `yaml` must be importable by plain `python3`), the hook **asks on every call, reads included** — it never silently allows. Hook and server must resolve the same profile (`profile_mismatch` otherwise).
-- **`bash-slack-gate.py`** — matcher `Bash`: blocks raw `curl slack.com/api/*` and keychain reads of Slack tokens, pointing at `slack_api`; allows binary uploads to `files.slack.com`.
+- **`bash-slack-gate.py`** — matcher `Bash`: blocks raw `curl slack.com/api/*` and keychain reads of Slack tokens, pointing at `slack_api`; allows binary uploads to `files.slack.com`. It also refuses a shell command that sets the card's mark (a belt: it reads the command text).
+
+One PermissionRequest hook, the same script with `--permission-request` (matcher `mcp__plugin_atlas-slack.*`). Under an organization's policy tier (managed settings, a Team or Enterprise sign-in) Claude Code's built-in `sec-default` holds the PreToolUse `ask` over the card's `allow` and raises the stock dialog after the card. The hook answers `allow` for that second question only when the card left its mark for the call's decision (`--card-approved`, run by the card after «Send») and the token still covers the call; it prints nothing otherwise, and the stock dialog asks. A transitional write has no token and gets no answer, and a `decision_fallback` profile gets none either: there the second question stays (`CHANGELOG.md`, Unreleased).
 
 The trust posture is tamper-evident, not tamper-proof: the decision secret and the journal are readable by the same OS user.
 

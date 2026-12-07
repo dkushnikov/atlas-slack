@@ -336,3 +336,21 @@ The policy engine refuses `username` / `icon_emoji` / `icon_url` on **every** wr
 
 ### Resolution (0.5.1)
 The skill carries the minimal form (`{"comm_id": …}`; `cls` now derived from `as_bot`) and the full schema. The door mints `comm_id` when absent (`YYYYMMDD-<4 hex>` from OS entropy; an LLM's «4 random hex» gave 131 distinct suffixes in 160 ledger ids, `7c3e` ×8) and returns it in the result line; `slack_api("_comm_id")` mints one ahead of the draft (the comms skill in `<atlas>` now says so). Hook-side refusals land in `calls` with `caller=hook`.
+
+## CARD-001 — a core send asks twice under an organization's policy tier
+
+**Severity:** Medium · **Status:** Fix prepared, not released · **Reported:** 2026-12-07
+
+### Symptom
+
+In a session whose Claude sign-in carries an organization's managed settings, a core send raised the approval card and, right after «Send», the stock permission dialog for the same call («Hook PreToolUse:… requires confirmation for this tool»). The same send from a session without a policy tier raised the card alone.
+
+### Root cause
+
+Claude Code seats its built-in `sec-default` plugin outermost where a policy tier exists. At `tool.check` it runs the chain twice: with the person's plugins and without them. When a person's hooks module answered more leniently than the verdict beneath, and that verdict came from a hook, a rule or a setting, the verdict beneath stands. The card answers `allow` over the PreToolUse hook's `ask`, so the `ask` came back and the engine raised its own dialog. The debug log names it: `atlas-slack: tool.check bypassed by cc-plugin-sec-default` and `The PreToolUse hook's ask stands over atlas-slack's answer`. The option that lets a person's module lift such an ask (`allowModsToOverrideDenyRules`) belongs to the organization's managed settings and opens every member's modules, not this one.
+
+Reproduced with a lab plugin on Claude Code 2.1.325, 2.1.328, 2.1.332 and 2.1.335, and with this plugin's own hooks around a stand-in server on 2.1.335. It is not new in 2.1.335.
+
+### Resolution
+
+`CHANGELOG.md`, Unreleased: the card's mark and a PermissionRequest hook. Open: transitional writes and a `decision_fallback` profile still ask twice under a policy tier; the stock dialog is drawn for a moment before the hook's answer closes it.

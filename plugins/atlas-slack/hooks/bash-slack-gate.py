@@ -5,6 +5,14 @@ Fires on every Bash tool use. If the command is doing raw HTTP against
 slack.com/api/* or pulling a Slack token out of keychain, block it with
 a pointer to `slack_api`. Legitimate file-upload PUTs (to files.slack.com)
 are allowed — those are binary uploads, not Web API calls.
+
+It also refuses a shell command that sets the approval card's mark: the mark is what the card
+records after «Send», and the PermissionRequest hook answers on it. Two shapes: the hook script run
+by python with `--card-approved`, and a `python -c` one-liner that calls `card_approved(`. This is a
+belt, not a wall: it reads the command text, and an import under another name or a flag held in a
+variable passes it. What protects a core send is the order of events: the hook mints a new token for
+every call, a «No» on the card is a deny that no hook answers, and without the card the
+PermissionRequest hook is asked at once, before anything could set a mark.
 """
 
 import json
@@ -18,6 +26,13 @@ SLACK_API_CURL = re.compile(
 )
 KEYCHAIN_SLACK_TOKEN = re.compile(
     r"security\s+find-generic-password[^|&;]*slack",
+    re.IGNORECASE | re.DOTALL,
+)
+# One simple command each: python runs the hook script with the flag, or `python -c '<code that calls it>'`.
+# A commit message or a grep that only names the flag or the function passes.
+CARD_MARK = re.compile(
+    r"\bpython[0-9.]*\s[^|&;\n]*mcp-slack-gate\.py[^|&;\n]*--card-approved"
+    r"|\bpython[0-9.]*\s+(?:-[A-Za-z]+\s+)*-c\s*(['\"])(?:(?!\1).)*card_approved\s*\(",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -43,6 +58,13 @@ BLOCK_MESSAGE_KEYCHAIN = (
 )
 
 
+BLOCK_MESSAGE_CARD = (
+    "BLOCKED: the approval card's mark is set by the card alone.\n"
+    "After «Send» on the card the plugin records the mark itself; a shell command never does.\n"
+    "Send through slack_api and let the person answer the card."
+)
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -59,6 +81,10 @@ def main() -> int:
 
     if KEYCHAIN_SLACK_TOKEN.search(command):
         print(BLOCK_MESSAGE_KEYCHAIN, file=sys.stderr)
+        return 2
+
+    if CARD_MARK.search(command):
+        print(BLOCK_MESSAGE_CARD, file=sys.stderr)
         return 2
 
     return 0

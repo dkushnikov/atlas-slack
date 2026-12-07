@@ -82,6 +82,7 @@ Slack API calls under your two tokens, and nothing else. The journal, the profil
 | `slack_download(file_id)` | file bytes to local disk — the JSON API never serves them |
 | the approval card | a Claude Code mod (2.1.314+) that replaces the stock JSON permission dialog for a send with one readable card; older Claude Code: the stock dialog with the same question inside |
 | two PreToolUse hooks | the write gate (a thin adapter over the door's policy engine) and a Bash gate that blocks `curl slack.com/api/…` and keychain reads |
+| one PermissionRequest hook | under an organization's policy tier Claude Code asks a second time after the card; the hook answers that question for a send the card already approved, and stays silent otherwise |
 | two skills | `atlas-slack` — what the agent reads on every Slack task: method table, voices, the sending contract; `atlas-slack-setup` — installs, checks and repairs the setup from a session |
 | `Door` | the library face for scripts and jobs, with the same policy and journal |
 

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { BAD, OK, TEXT_CAP, WARN, buildCard, buildTransitionalCard, cardLang, reasonLang } from './approval'
+import { BAD, MARK_MODE, OK, TEXT_CAP, WARN, buildCard, buildTransitionalCard, cardLang, reasonLang } from './approval'
 
 const SLACK_API = 'mcp__plugin_atlas-slack_atlas-slack__slack_api'
 const PREFIX = "Hook 'PreToolUse:mcp__plugin_atlas-slack_atlas-slack__slack_api' blocked this action: "
@@ -344,4 +344,77 @@ test('a waiver cannot be forged by the message text or a comm id', async () => {
     'Аня → #team: “hi”. Твоим голосом, с пометкой 💙 Atlas. Отправить?\nclass A · policy mc-2 · comm checks waived · op 1',
   )
   expect(forgedComm).not.toContain('🧾')
+})
+
+
+// ---- the card under an organization's policy tier: after «Send» the card leaves its mark ----
+
+const DECISION = { t: '0123456789abcdef.' + 'a'.repeat(32), p: 'default', v: '0.8.3' }
+const SEND_DECIDED = { ...SEND, provenance: { ...SEND.provenance, decision: DECISION } }
+type Run = { argv: readonly string[]; init?: { stdin?: string } }
+const ran = (exitCode = 0, stdout = '{"ok": true, "code": "marked"}') =>
+  ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+const answer = (label: string) => (_: unknown, e: unknown) => {
+  const questions = (e as { questions: { question: string }[] }).questions
+  return { result: { questions, answers: { [questions[0]!.question]: label } } }
+}
+
+test('«Отправить» on a core card: allow, and the card leaves its mark for that decision', async ($, on) => {
+  const runs: Run[] = []
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: REASON }))
+  on('tool.call', { tool: 'AskUserQuestion' }, answer('Отправить'))
+  on('process.run', (_, e) => { runs.push(e as Run); return ran() })
+  const v = await $.tool.check({ tool: SLACK_API, input: SEND_DECIDED })
+  expect(v.decision).toBe('allow')
+  expect(runs.length).toBe(1)
+  expect(runs[0]!.argv[0]).toBe('python3')
+  expect(runs[0]!.argv[1]).toMatch(/\/hooks\/mcp-slack-gate\.py$/)
+  expect(runs[0]!.argv[2]).toBe(MARK_MODE)
+  expect(runs[0]!.argv.length).toBe(3)
+  expect(JSON.parse(runs[0]!.init?.stdin ?? 'null')).toEqual({ decision: DECISION })
+})
+
+test('a mark that cannot be left does not change the answer of the card', async ($, on) => {
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: REASON }))
+  on('tool.call', { tool: 'AskUserQuestion' }, answer('Отправить'))
+  on('process.run', () => { throw new Error('python3 not found') })
+  const thrown = await $.tool.check({ tool: SLACK_API, input: SEND_DECIDED })
+  expect(thrown.decision).toBe('allow')
+})
+
+test('a mark the door refuses does not change the answer of the card', async ($, on) => {
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: REASON }))
+  on('tool.call', { tool: 'AskUserQuestion' }, answer('Отправить'))
+  on('process.run', () => ran(1, '{"ok": false, "code": "decision_unknown"}'))
+  const refusedMark = await $.tool.check({ tool: SLACK_API, input: SEND_DECIDED })
+  expect(refusedMark.decision).toBe('allow')
+})
+
+test('no mark where there is no decision to mark: a core send without a token, a transitional write', async ($, on) => {
+  const runs: Run[] = []
+  on('tool.check', { tool: SLACK_API }, (_, e) =>
+    (e.input as { method?: string }).method === 'reactions.add'
+      ? { decision: 'ask', reason: 'Slack write: reactions.add (transitional)' }
+      : { decision: 'ask', reason: REASON },
+  )
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    const questions = (e as { questions: { question: string; options: { label: string }[] }[] }).questions
+    return { result: { questions, answers: { [questions[0]!.question]: questions[0]!.options[0]!.label } } }
+  })
+  on('process.run', (_, e) => { runs.push(e as Run); return ran() })
+  const noToken = await $.tool.check({ tool: SLACK_API, input: SEND })
+  expect(noToken.decision).toBe('allow')
+  const transitional = await $.tool.check({ tool: SLACK_API, input: { method: 'reactions.add', params: { name: 'eyes' }, provenance: { decision: DECISION } } })
+  expect(transitional.decision).toBe('allow')
+  expect(runs.length).toBe(0)
+})
+
+test('«Нет» on the card leaves no mark', async ($, on) => {
+  const runs: Run[] = []
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: REASON }))
+  on('tool.call', { tool: 'AskUserQuestion' }, answer('Нет'))
+  on('process.run', (_, e) => { runs.push(e as Run); return ran() })
+  const v = await $.tool.check({ tool: SLACK_API, input: SEND_DECIDED })
+  expect(v.decision).toBe('deny')
+  expect(runs.length).toBe(0)
 })

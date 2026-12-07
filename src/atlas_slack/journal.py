@@ -459,6 +459,28 @@ class Journal:
                          "ORDER BY issued_at DESC LIMIT 1", (op_hash,)).fetchone()
         return dict(row) if row else None
 
+    # ------------------------------------------------------- card approvals
+    def mark_card_approved(self, token: str) -> None:
+        """The approval card answered «Send» for this decision. A row of `state`, keyed by the token's
+        hash. This call also drops the marks older than a day (most are never taken: without a policy
+        tier nothing asks a second time), so an untaken mark lives until the first mark after that day."""
+        now = time.time()
+        self._exec("DELETE FROM state WHERE key LIKE 'card_approved:%' AND updated_at < ?",
+                   (now - DECISION_PRUNE_AFTER_S,))
+        self._exec("INSERT OR REPLACE INTO state(key, value_json, updated_at) VALUES (?,?,?)",
+                   (f"card_approved:{token_hash(token)}", json.dumps(now), now))
+
+    def take_card_approved(self, token: str, max_age_s: float) -> bool:
+        """True once: the card approved this decision no more than `max_age_s` ago. The mark is removed
+        whatever its age — one «Send», one answer."""
+        key = f"card_approved:{token_hash(token)}"
+        row = self._exec("SELECT updated_at FROM state WHERE key=?", (key,)).fetchone()
+        if row is None:
+            return False
+        # the delete names the row it read: of two takers, one removes it
+        taken = self._exec("DELETE FROM state WHERE key=? AND updated_at=?", (key, row[0])).rowcount == 1
+        return taken and time.time() - row[0] <= max_age_s
+
     # ---------------------------------------------------------------- calls
     def record_call(self, method: str, status: str, token_kind: str | None = None,
                     caller: str | None = None, error_code: str | None = None,
