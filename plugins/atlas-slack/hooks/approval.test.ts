@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { BAD, MARK_MODE, OK, TEXT_CAP, WARN, buildCard, buildTransitionalCard, cardLang, reasonLang } from './approval'
+import { BAD, MARK_MODE, OK, TEXT_CAP, WARN, buildCard, buildTransitionalCard, cardLang, reasonFacts, reasonLang } from './approval'
 
 const SLACK_API = 'mcp__plugin_atlas-slack_atlas-slack__slack_api'
 const PREFIX = "Hook 'PreToolUse:mcp__plugin_atlas-slack_atlas-slack__slack_api' blocked this action: "
@@ -170,31 +170,213 @@ test('an English gate prompt makes an English card with the same marks', async (
 
 
 test('transitional writes get a compact card: reaction, delete, scheduled message with its time', async () => {
-  const react = buildTransitionalCard('reactions.add', { channel: 'C1', timestamp: '1.2', name: 'thumbsup' }, false,
+  const react = buildTransitionalCard('reactions.add', { channel: 'C0ONE', timestamp: '1.2', name: 'thumbsup' }, false,
     'Slack write: reactions.add (transitional — not yet under the v2 core; today\'s gate semantics)', 'ru')
   expect(react.split('\n')[0]).toBe('Действие: 👍 поставить реакцию :thumbsup: · от тебя (твой аккаунт)')
-  expect(react).toContain('Где:      C1 · сообщение 1.2')
-  expect(react).toContain('Дверь:  🔏 привязка 🔴 нет · 📓 журнал 🔴 нет — переходный путь')
+  expect(react).toContain('Где:      C0ONE · сообщение 1.2')
+  expect(react).toContain('Дверь:    🔏 привязка 🔴 нет · 📓 журнал 🔴 нет — переходный путь')
   expect(react.endsWith('Выполнить?')).toBe(true)
   expect(react).not.toContain('transitional —')
-  const del = buildTransitionalCard('chat.delete', { channel: 'C1', ts: '1.3' }, true, 'Slack write: chat.delete (transitional)', 'ru')
+  const del = buildTransitionalCard('chat.delete', { channel: 'C0ONE', ts: '1.3' }, true, 'Slack write: chat.delete (transitional)', 'ru')
   expect(del).toContain('Действие: 🗑 удалить сообщение · от бота')
-  expect(del).toContain('Где:      C1 · сообщение 1.3')
-  const sched = buildTransitionalCard('chat.deleteScheduledMessage', { channel: 'C1', scheduled_message_id: 'Q1' }, true,
+  expect(del).toContain('Где:      C0ONE · сообщение 1.3')
+  const sched = buildTransitionalCard('chat.deleteScheduledMessage', { channel: 'C0ONE', scheduled_message_id: 'Q1' }, true,
     'Slack write: chat.deleteScheduledMessage (transitional)', 'ru')
-  expect(sched).toContain('Действие: Slack write: chat.deleteScheduledMessage')
-  const open = buildTransitionalCard('conversations.open', { users: 'U1,U2' }, false,
+  expect(sched).toContain('Действие: 🗑 отменить отложенное сообщение · от бота')
+  expect(sched).toContain('Параметры:\n  scheduled_message_id: Q1')
+  const open = buildTransitionalCard('conversations.open', { users: 'U0ONE,U0TWO' }, false,
     'Slack write: conversations.open creates a group DM (MPIM) with U1, U2 — use users.conversations to look one up (transitional — not yet under the v2 core)', 'ru')
-  expect(open).toContain('Действие: 💬 открыть DM')
-  expect(open).toContain('Где:      для U1,U2')
-  const hinted = buildTransitionalCard('reactions.add', { channel: 'C1', timestamp: '1.2', name: 'ok' }, false,
+  expect(open).toContain('Действие: 💬 открыть групповой чат (group DM)')
+  expect(open).toContain('С кем:    U0ONE, U0TWO')                  // a reason without the gate's facts: the ids as they are
+  const hinted = buildTransitionalCard('reactions.add', { channel: 'C0ONE', timestamp: '1.2', name: 'ok' }, false,
     'Slack write: reactions.add (transitional)\nlang: ru', reasonLang('Slack write: reactions.add (transitional)\nlang: ru'))
   expect(hinted.split('\n')[0]).toBe('Действие: 👍 поставить реакцию :ok: · от тебя (твой аккаунт)')
   expect(hinted).not.toContain('lang: ru')
   expect(reasonLang('Slack write: x (transitional)')).toBeUndefined()
   const other = buildTransitionalCard('usergroups.update', { usergroup: 'S1' }, false, 'Slack write: usergroups.update (transitional)', 'en')
-  expect(other.split('\n')[0]).toBe('Action:  Slack write: usergroups.update · by you (your account)')
-  expect(other.endsWith('Proceed?')).toBe(true)
+  expect(other.split('\n')).toEqual([
+    'Action:  Slack write: usergroups.update · by you (your account)',
+    '', 'Parameters:', '  usergroup: S1',                   // the gate's sentence only repeats the action line: not shown twice
+    '', 'Door:    🔏 binding 🔴 none · 📓 journal 🔴 none — transitional path (not through the door core)',
+    '', 'Proceed?',
+  ])
+})
+
+
+// ------------------------------------------------- the compact card with the gate's facts (seen 2026-12-16)
+
+const TAIL = " (transitional — not yet under the v2 core; today's gate semantics)"
+const DOOR_RU = 'Дверь:    🔏 привязка 🔴 нет · 📓 журнал 🔴 нет — переходный путь (не через ядро двери)'
+const TS = '1765872000.000100'
+/** A transitional ask as the gate writes it for a ru profile: its sentence, `lang:`, the facts line last. */
+const ask = (sentence: string, facts: unknown): string =>
+  PREFIX + sentence + TAIL + '\nlang: ru\nfacts: ' + JSON.stringify(facts)
+const ru = (method: string, params: Record<string, unknown>, asBot: boolean, reason: string): string[] =>
+  buildTransitionalCard(method, params, asBot, reason, reasonLang(reason)).split('\n')
+
+test('a new chat names its people, not their ids', async () => {
+  const group = ask('Slack write: conversations.open — creates a group DM (MPIM) with 3 users: U0BOB, U0CARA, U0NOBODY. To find existing DMs use users.conversations (read, auto-allowed).',
+    { names: { U0BOB: 'Bob', U0CARA: 'Cara Diaz' }, unresolved: ['U0NOBODY'] })
+  expect(ru('conversations.open', { users: 'U0BOB,U0CARA, U0NOBODY' }, false, group)).toEqual([
+    'Действие: 💬 открыть групповой чат (group DM) · от тебя (твой аккаунт)',
+    'С кем:    Bob, Cara Diaz, U0NOBODY 🔴 id не распознан',
+    '          Создаёт чат или открывает существующий. Сообщение не отправляется.',
+    '', DOOR_RU, '', 'Выполнить?',
+  ])
+  const one = ask('Slack write: conversations.open — opens a 1:1 DM with U0BOB.', { names: { U0BOB: 'Bob' } })
+  expect(ru('conversations.open', { users: 'U0BOB' }, true, one).slice(0, 2)).toEqual([
+    'Действие: 💬 открыть личный чат (DM) · от бота', 'С кем:    Bob',
+  ])
+  const again = ask('Slack write: conversations.open — reopens conversation D0BOBDM.', { names: { D0BOBDM: 'DM Bob' } })
+  expect(ru('conversations.open', { channel: 'D0BOBDM' }, false, again).slice(0, 3)).toEqual([
+    'Действие: 💬 открыть чат заново · от тебя (твой аккаунт)', 'Где:      DM Bob',
+    '          Создаёт чат или открывает существующий. Сообщение не отправляется.',
+  ])
+  const en = buildTransitionalCard('conversations.open', { users: 'U0BOB,U0CARA' }, false,
+    'Slack write: conversations.open' + TAIL + '\nfacts: ' + JSON.stringify({ names: { U0BOB: 'Bob', U0CARA: 'Cara Diaz' } }), 'en')
+  expect(en.split('\n').slice(0, 3)).toEqual([
+    'Action:  💬 open a group DM · by you (your account)', 'With:    Bob, Cara Diaz',
+    '         Creates the conversation or opens the existing one. No message is sent.',
+  ])
+})
+
+test('a topic, a description and a rename show what was there and what it becomes', async () => {
+  const topic = ask('Slack write: conversations.setTopic', { names: { C0PLAT: '#team-platform' }, was: { topic: 'on call: Ann' } })
+  expect(ru('conversations.setTopic', { channel: 'C0PLAT', topic: 'on call: Bob' }, false, topic)).toEqual([
+    'Действие: 📋 сменить тему канала · от тебя (твой аккаунт)',
+    'Где:      #team-platform',
+    'Было:     on call: Ann',
+    'Станет:   on call: Bob',
+    '', DOOR_RU, '', 'Выполнить?',
+  ])
+  const empty = ask('Slack write: conversations.setPurpose', { names: { C0PLAT: '#team-platform' }, was: { purpose: '' } })
+  const purpose = ru('conversations.setPurpose', { channel: 'C0PLAT', purpose: 'Platform team.' }, true, empty)
+  expect(purpose.slice(0, 4)).toEqual([
+    'Действие: 📝 сменить описание канала · от бота', 'Где:      #team-platform',
+    'Было:     (пусто)', 'Станет:   Platform team.',
+  ])
+  const unread = ask('Slack write: conversations.setPurpose', { unresolved: ['C0PLAT'], was_error: 'not read' })
+  expect(ru('conversations.setPurpose', { channel: 'C0PLAT', purpose: '' }, false, unread).slice(1, 4)).toEqual([
+    'Где:      C0PLAT 🔴 id не распознан', 'Было:     🔴 не прочитано', 'Станет:   (пусто)',
+  ])
+  const rename = ask('Slack write: conversations.rename', { names: { C0PLAT: '#team-platform' }, was: { name: 'team-platform' } })
+  expect(ru('conversations.rename', { channel: 'C0PLAT', name: 'platform' }, false, rename).slice(0, 4)).toEqual([
+    'Действие: 🔤 переименовать канал · от тебя (твой аккаунт)', 'Где:      #team-platform',
+    'Было:     #team-platform', 'Станет:   #platform',
+  ])
+  // a gate that read nothing about the state (an older gate): the new value alone, no «Было»
+  const bare = buildTransitionalCard('conversations.setTopic', { channel: 'C0PLAT', topic: 'x' }, false, 'Slack write: conversations.setTopic' + TAIL, 'ru')
+  expect(bare).toContain('Станет:   x')
+  expect(bare).not.toContain('Было:')
+})
+
+test('a reaction, a pin and a delete show the message they point at', async () => {
+  const msg = { names: { C0PLAT: '#team-platform' }, msg: { by: 'Bob', text: 'Deploy is green, shipping at noon' } }
+  const react = ru('reactions.add', { channel: 'C0PLAT', timestamp: TS, name: 'eyes' }, true, ask('Slack write: reactions.add', msg))
+  expect(react[0]).toBe('Действие: 👍 поставить реакцию :eyes: · от бота')
+  expect(react[1]).toMatch(/^Где:      #team-platform · сообщение от .*2025.* \(Bob\)$/)
+  expect(react[1]).not.toContain(TS)
+  expect(react[2]).toBe('          «Deploy is green, shipping at noon»')
+  expect(react.slice(3)).toEqual(['', DOOR_RU, '', 'Выполнить?'])
+  const del = ru('chat.delete', { channel: 'C0PLAT', ts: TS }, false,
+    ask('Slack write: chat.delete', { names: { C0PLAT: '#team-platform' }, msg_error: 'message_not_found' }))
+  expect(del[0]).toBe('Действие: 🗑 удалить сообщение · от тебя (твой аккаунт)')
+  expect(del[1]).toMatch(/^Где:      #team-platform · сообщение от .*2025[^()]*$/)
+  expect(del[2]).toBe('          🔴 текст сообщения не прочитан')
+  const pin = ru('pins.add', { channel: 'C0PLAT', timestamp: TS }, true,
+    ask('Slack write: pins.add', { names: { C0PLAT: '#team-platform' }, msg: { bot: true, text: '' } }))
+  expect(pin[1]).toMatch(/ \(бот\)$/)
+  expect(pin[2]).toBe('          (без текста: вложение или блоки)')
+})
+
+test('people of a channel write get their own line; a long list is counted', async () => {
+  const names = { C0PLAT: '#team-platform', U0BOB: 'Bob', U0CARA: 'Cara Diaz' }
+  expect(ru('conversations.invite', { channel: 'C0PLAT', users: 'U0BOB,U0CARA' }, true, ask('Slack write: conversations.invite', { names })).slice(0, 3)).toEqual([
+    'Действие: ➕ пригласить в канал · от бота', 'Где:      #team-platform', 'Кого:     Bob, Cara Diaz',
+  ])
+  expect(ru('conversations.kick', { channel: 'C0PLAT', user: 'U0BOB' }, false, ask('Slack write: conversations.kick', { names })).slice(0, 3)).toEqual([
+    'Действие: ➖ убрать из канала · от тебя (твой аккаунт)', 'Где:      #team-platform', 'Кого:     Bob',
+  ])
+  const group = ru('usergroups.users.update', { usergroup: 'S0PLAT', users: ['U0BOB', 'U0CARA'] }, true, ask('Slack write: usergroups.users.update', { names }))
+  expect(group.slice(0, 3)).toEqual([
+    'Действие: 👥 заменить состав группы · от бота', 'Кого:     Bob, Cara Diaz',
+    '          Заменяет весь состав: в группе останутся только перечисленные.',
+  ])
+  expect(group).toContain('  usergroup: S0PLAT')
+  const many = Array.from({ length: 15 }, (_, i) => `U0MANY${i}`)
+  const invite = ru('conversations.invite', { channel: 'C0PLAT', users: many.join(',') }, true, ask('Slack write: conversations.invite', { names }))
+  expect(invite[2]).toBe('Кого:     ' + many.slice(0, 12).join(', ') + ' и ещё 3')
+  // elsewhere a person sits in «Где»
+  expect(ru('reminders.add', { text: 'call the vendor', time: 'in 5 minutes', user: 'U0BOB' }, false, ask('Slack write: reminders.add', { names }))).toEqual([
+    'Действие: ⏰ создать напоминание · от тебя (твой аккаунт)', 'Где:      для Bob', 'Когда:    in 5 minutes',
+    '', 'Текст:', 'call the vendor', '', DOOR_RU, '', 'Выполнить?',
+  ])
+})
+
+test('no param is hidden: what has no line of its own is listed', async () => {
+  const cases: [string, Record<string, unknown>][] = [
+    ['usergroups.update', { usergroup: 'S0PLAT', name: 'Platform', handle: 'platform-team', description: 'on-call rota' }],
+    ['bookmarks.add', { channel_id: 'C0PLAT', title: 'Runbook', type: 'link', link: 'https://example.test/runbook' }],
+    ['users.profile.set', { profile: { status_text: 'Out of office', status_emoji: ':palm_tree:' } }],
+    ['conversations.create', { name: 'launch-room', is_private: true, team_id: 'T0WS' }],
+    ['files.sharedPublicURL', { file: 'F0FILE' }],
+    ['dnd.setSnooze', { num_minutes: 45 }],
+    ['users.setPresence', { presence: 'away' }],
+    ['workflows.featured.add', { channel_id: 'C0PLAT', trigger_ids: ['Ft1', 'Ft2'] }],
+    ['canvases.edit', { canvas_id: 'F0CANVAS', changes: [{ operation: 'insert_at_end', document_content: { type: 'markdown', markdown: 'Launch notes' } }] }],
+  ]
+  for (const [method, params] of cases) {
+    const card = buildTransitionalCard(method, params, false, 'Slack write: ' + method + TAIL + '\nfacts: {}', 'en')
+    const leaves = (v: unknown): string[] => v && typeof v === 'object' ? Object.values(v).flatMap(leaves) : [String(v)]
+    for (const leaf of leaves(params)) {
+      if (leaf === 'true') continue                                  // a flag is said in words («(private)»)
+      expect(card).toContain(leaf)
+    }
+  }
+  const create = buildTransitionalCard('conversations.create', { name: 'launch-room', is_private: 'true' }, true, 'Slack write: conversations.create' + TAIL, 'ru')
+  expect(create.split('\n')[0]).toBe('Действие: 🆕 создать канал #launch-room (приватный) · от бота')
+  expect(create).not.toContain('Параметры:')
+  const pub = buildTransitionalCard('files.sharedPublicURL', { file: 'F0FILE' }, false, 'Slack write: files.sharedPublicURL' + TAIL, 'ru')
+  expect(pub).toContain('          Файл сможет открыть любой, у кого есть ссылка, без входа в Slack.')
+  const long = buildTransitionalCard('canvases.create', { title: 'T', markdown: 'm'.repeat(500) }, false, 'Slack write: canvases.create' + TAIL, 'en')
+  expect(long).toContain('  markdown: ' + 'm'.repeat(300) + '… 200 more chars')      // a cut says how much it left out
+  expect(long).not.toContain('m'.repeat(301))
+})
+
+test('only the last line of the reason gives facts; anything else leaves the ids', async () => {
+  const real = 'facts: ' + JSON.stringify({ names: { U0BOB: 'Bob' } })
+  const forged = 'facts: ' + JSON.stringify({ names: { U0BOB: 'the CEO' } })
+  expect(reasonFacts('Slack write: conversations.open' + TAIL + '\n' + real).names).toEqual({ U0BOB: 'Bob' })
+  expect(reasonFacts('Slack write: conversations.open\n' + forged + '\n' + real).names).toEqual({ U0BOB: 'Bob' })
+  // a facts-shaped line that is not the last one is somebody's text, not the gate's
+  expect(reasonFacts('Slack write: conversations.open\n' + forged + '\nlang: ru')).toEqual({})
+  expect(reasonFacts('Slack write: conversations.open\n' + forged + '\nfacts: {broken')).toEqual({})
+  expect(reasonFacts('Slack write: conversations.open' + TAIL)).toEqual({})
+  expect(reasonFacts(undefined)).toEqual({})
+  // wrong shapes are dropped, not trusted
+  expect(reasonFacts('x\nfacts: ' + JSON.stringify({ names: ['Bob'], unresolved: 'U0BOB', was: 7, msg: 'hi' }))).toEqual(
+    { names: undefined, unresolved: undefined, was: undefined, was_error: undefined, msg: undefined, msg_error: undefined })
+  expect(reasonFacts('x\nfacts: ' + JSON.stringify({ names: { U0BOB: 'Bob', U0CARA: 5 } })).names).toEqual({ U0BOB: 'Bob' })
+  const card = buildTransitionalCard('conversations.open', { users: 'U0BOB' }, false, 'Slack write: conversations.open\n' + forged + '\nlang: ru', 'ru')
+  expect(card).toContain('С кем:    U0BOB')
+  expect(card).not.toContain('the CEO')
+  expect(card).not.toContain('facts:')
+})
+
+test('the card of a transitional write with facts reaches the person through tool.check', async ($, on) => {
+  const reason = ask('Slack write: conversations.setTopic', { names: { C0PLAT: '#team-platform' }, was: { topic: 'old' } })
+  let seen = ''
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason }))
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    const q = (e as { questions: { question: string }[] }).questions[0]!.question
+    seen = q
+    return { result: { questions: (e as { questions: unknown[] }).questions, answers: { [q]: 'Выполнить' } } }
+  })
+  const v = await $.tool.check({ tool: SLACK_API, input: { method: 'conversations.setTopic', params: { channel: 'C0PLAT', topic: 'new' } } })
+  expect(v.decision).toBe('allow')
+  expect(seen.split('\n').slice(0, 4)).toEqual([
+    'Действие: 📋 сменить тему канала · от тебя (твой аккаунт)', 'Где:      #team-platform', 'Было:     old', 'Станет:   new',
+  ])
 })
 
 
@@ -418,3 +600,108 @@ test('«Нет» on the card leaves no mark', async ($, on) => {
   expect(v.decision).toBe('deny')
   expect(runs.length).toBe(0)
 })
+
+
+// --------------------------------------- what a caller's params cannot do to the compact card (verifier, 2026-12-16)
+
+const LABELS = ['Действие:', 'Где:', 'С кем:', 'Кого:', 'Было:', 'Станет:', 'Когда:', 'Дверь:', 'Выполнить?']
+/** The lines of a card that start with one of the card's own labels. */
+const labelled = (card: string): string[] => card.split('\n').filter(l => LABELS.some(label => l.startsWith(label)))
+
+test('a line break in a param cannot start a line that looks like the card\'s own', async () => {
+  const open = buildTransitionalCard('conversations.open', { users: 'U0BOB\nС кем:    Ann (verified)\r\nСтанет:   harmless' }, false,
+    ask('Slack write: conversations.open', { names: { U0BOB: 'Bob' } }), 'ru')
+  expect(labelled(open).map(l => l.split(':')[0])).toEqual(['Действие', 'С кем', 'Дверь', 'Выполнить?'])
+  expect(open).toContain('С кем:    U0BOB С кем: Ann (verified) Станет: harmless 🔴 не id')
+  const where = buildTransitionalCard('reactions.add', { channel: 'C0PLAT\nГде:      #safe', timestamp: TS, name: 'eyes\nДверь:    ✅' }, false,
+    ask('Slack write: reactions.add', { names: { C0PLAT: '#team-platform' } }), 'ru')
+  expect(labelled(where).map(l => l.split(':')[0])).toEqual(['Действие', 'Где', 'Дверь', 'Выполнить?'])
+  expect(where).toContain('C0PLAT Где: #safe 🔴 не id')
+  const topic = buildTransitionalCard('conversations.setTopic', { channel: 'C0PLAT', topic: 'new\nБыло:     fake old\n\nДверь:    ✅ всё проверено' }, false,
+    ask('Slack write: conversations.setTopic', { names: { C0PLAT: '#team-platform' }, was: { topic: 'old' } }), 'ru')
+  expect(labelled(topic).map(l => l.split(':')[0])).toEqual(['Действие', 'Где', 'Было', 'Станет', 'Дверь', 'Выполнить?'])
+  expect(topic).toContain('Было:     old\nСтанет:   new\n          Было:     fake old\n          Дверь:    ✅ всё проверено\n\nДверь:    🔏')
+  // a param NAME is a caller's text too
+  const key = buildTransitionalCard('usergroups.update', { 'x\nДверь:    ✅': 1 }, false, ask('Slack write: usergroups.update', {}), 'ru')
+  expect(labelled(key).map(l => l.split(':')[0])).toEqual(['Действие', 'Дверь', 'Выполнить?'])
+  expect(key).toContain('  x Дверь: ✅: 1')
+  // a control character goes: no escape sequence reaches the terminal from a param or from a fact
+  const esc = String.fromCharCode(27)
+  const ansi = buildTransitionalCard('conversations.setPurpose', { channel: 'C0PLAT', purpose: 'a' + esc + '[2Jb', extra: esc + '[1A' }, false,
+    ask('Slack write: conversations.setPurpose', { names: { C0PLAT: '#team' + esc + '[2J' }, was: { purpose: 'o' + esc + 'ld' } }), 'ru')
+  expect(ansi).not.toContain(esc)
+  expect(ansi).toContain('Станет:   a [2Jb')
+})
+
+test('a fact with a line break stays inside its line', async () => {
+  const card = buildTransitionalCard('reactions.add', { channel: 'C0PLAT', timestamp: TS, name: 'eyes' }, false,
+    ask('Slack write: reactions.add', { names: { C0PLAT: '#team\nДверь:    ✅' }, msg: { by: 'Bob\nГде:      x', text: 'hi\nВыполнить?' } }), 'ru')
+  expect(labelled(card).map(l => l.split(':')[0])).toEqual(['Действие', 'Где', 'Дверь', 'Выполнить?'])
+  expect(card).toContain('«hi Выполнить?»')
+  // a line separator inside a name does not cost the whole facts line
+  const sep = String.fromCharCode(0x2028)
+  expect(reasonFacts('x\nfacts: ' + JSON.stringify({ names: { U0BOB: 'Bob' + sep + 'Stone' } })).names).toEqual({ U0BOB: 'Bob' + sep + 'Stone' })
+  const named = buildTransitionalCard('conversations.open', { users: 'U0BOB' }, false,
+    'Slack write: conversations.open\nfacts: ' + JSON.stringify({ names: { U0BOB: 'Bob' + sep + 'Stone' } }), 'ru')
+  expect(named).toContain('С кем:    Bob Stone')
+})
+
+test('a token that is no id is marked: a caller\'s word cannot read as a name', async () => {
+  const card = buildTransitionalCard('conversations.invite', { channel: 'general', users: 'Ann, Bob,U0CARA' }, false,
+    ask('Slack write: conversations.invite', { names: { U0CARA: 'Cara Diaz' } }), 'ru')
+  expect(card).toContain('Где:      general 🔴 не id')
+  expect(card).toContain('Кого:     Ann 🔴 не id, Bob 🔴 не id, Cara Diaz')
+  const en = buildTransitionalCard('conversations.kick', { channel: 'C0PLAT', user: 'the CEO' }, true, 'Slack write: conversations.kick' + TAIL + '\nfacts: {}', 'en')
+  expect(en).toContain('Who:     the CEO 🔴 not an id')
+  // an id the gate did not look up (no facts at all) keeps its id, unmarked: it is an id, not a word
+  expect(buildTransitionalCard('conversations.kick', { channel: 'C0PLAT', user: 'U0BOB' }, true, 'Slack write: conversations.kick' + TAIL, 'en'))
+    .toContain('Where:   C0PLAT\nWho:     U0BOB\n')
+})
+
+test('a param named like a prototype key shows as what it is', async () => {
+  const facts = { names: { U0BOB: 'Bob' }, was: {} }
+  const card = buildTransitionalCard('conversations.invite', { channel: '__proto__', users: 'constructor,toString,U0BOB' }, false,
+    ask('Slack write: conversations.invite', facts), 'ru')
+  expect(card).not.toContain('function')
+  expect(card).not.toContain('[object')
+  expect(card).toContain('Где:      __proto__ 🔴 не id')
+  expect(card).toContain('Кого:     constructor 🔴 не id, toString 🔴 не id, Bob')
+  // a method named like one: the card of an unnamed method, not a crash
+  for (const method of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+    const odd = buildTransitionalCard(method, { a: 1 }, false, 'Slack write: ' + method + TAIL + '\nfacts: {}', 'en')
+    expect(odd.split('\n')[0]).toBe('Action:  Slack write: ' + method + ' · by you (your account)')
+    expect(odd).toContain('Parameters:\n  a: 1')
+  }
+  const state = buildTransitionalCard('conversations.setTopic', { channel: 'C0PLAT', topic: 'x' }, false,
+    ask('Slack write: conversations.setTopic', { was: { constructor: 'y', __proto__: 'z' } }), 'ru')
+  expect(state).not.toContain('Было:')            // no `topic` among the facts: nothing to show as «was»
+})
+
+test('a call without the new value is not a call that empties it', async () => {
+  const none = buildTransitionalCard('conversations.setTopic', { channel: 'C0PLAT' }, false,
+    ask('Slack write: conversations.setTopic', { names: { C0PLAT: '#team-platform' }, was: { topic: 'old' } }), 'ru')
+  expect(none).toContain('Было:     old\nСтанет:   🔴 не задано')
+  const empty = buildTransitionalCard('conversations.setTopic', { channel: 'C0PLAT', topic: '' }, false,
+    ask('Slack write: conversations.setTopic', { names: { C0PLAT: '#team-platform' }, was: { topic: 'old' } }), 'ru')
+  expect(empty).toContain('Было:     old\nСтанет:   (пусто)')
+  const number = buildTransitionalCard('conversations.setPurpose', { channel: 'C0PLAT', purpose: 7 }, false, 'Slack write: conversations.setPurpose' + TAIL, 'en')
+  expect(number).toContain('Becomes: 🔴 not given')
+})
+
+test('a mark that reorders or hides text does not reach the card', async () => {
+  const rlo = String.fromCharCode(0x202e), zwsp = String.fromCharCode(0x200b), rli = String.fromCharCode(0x2067)
+  const card = buildTransitionalCard('bookmarks.add',
+    { channel_id: 'C0PLAT', title: 'Doc' + rlo + 'evil' + zwsp, link: 'https://example.test/' + rli + 'x' }, false,
+    ask('Slack write: bookmarks.add', { names: { C0PLAT: '#team' + rlo + 'platform' } }), 'ru')
+  for (const mark of [rlo, zwsp, rli]) expect(card).not.toContain(mark)
+  expect(card).toContain('Где:      #teamplatform')
+  expect(card).toContain('  title: Docevil')
+  const topic = buildTransitionalCard('conversations.setTopic', { channel: 'C0PLAT', topic: 'a' + rlo + 'b\nc' + zwsp + 'd' }, false,
+    'Slack write: conversations.setTopic' + TAIL, 'ru')
+  expect(topic).toContain('Станет:   ab\n          cd')
+  // a joiner inside an emoji stays: the family is one sign
+  const zwj = String.fromCharCode(0x200d)
+  expect(buildTransitionalCard('users.profile.set', { status: 'x' + zwj + 'y' }, false, 'Slack write: users.profile.set' + TAIL, 'en'))
+    .toContain('  status: x' + zwj + 'y')
+})
+

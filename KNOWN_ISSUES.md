@@ -354,3 +354,19 @@ Reproduced with a lab plugin on Claude Code 2.1.325, 2.1.328, 2.1.332 and 2.1.33
 ### Resolution
 
 `CHANGELOG.md`, 0.8.4: the card's mark and a PermissionRequest hook. Open: transitional writes and a `decision_fallback` profile still ask twice under a policy tier; the stock dialog is drawn for a moment before the hook's answer closes it.
+
+## CARD-002 — the compact card of a transitional write shows ids and hides what changes
+
+**Severity:** Medium · **Status:** Fix prepared, not released · **Reported:** 2026-12-16
+
+### Symptom
+
+The compact card of `conversations.open` read «open a DM · for U…, U…, U…»: the person approved a group chat without knowing with whom. `conversations.setTopic` and `conversations.setPurpose` showed «Slack write: conversations.setTopic» and no topic: the new value was only in the JSON of the tool call above the card. A reaction, a pin and a delete pointed at a channel id and a raw `ts`.
+
+### Root cause
+
+The gate resolved names only for the six core sends (`gate.describe_send`). A transitional ask carried the policy's one sentence, and the card (`buildTransitionalCard`) printed the params as they came. It had words for six methods and lines for a channel, a user, a `ts` and a text; any other param was not on the card at all.
+
+### Resolution
+
+`CHANGELOG.md`, Unreleased: the gate's `facts:` line (`src/atlas_slack/facts.py`) and a card that names people and channels, shows «was / becomes», the message behind a reaction, and every remaining param. Open: under a policy tier the stock dialog after the card (CARD-001) still prints the ids, with the facts as a JSON line; user group, file and canvas ids are not resolved.

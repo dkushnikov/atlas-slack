@@ -128,6 +128,33 @@ class Names:
             e = self._put(f"user:{uid}", {"name": name})
         return e.get("name")
 
+    def forget_channel(self, cid: str | None) -> None:
+        """Drop a channel's cached name: the next prompt reads it again (a rename is about to change it)."""
+        if cid and self._cache.pop(f"chan:{cid}", None) is not None:
+            self._dirty = True
+
+    def channel_state(self, cid: str | None, as_bot: bool, remember: bool = True) -> dict | None:
+        """`{kind, name, topic, purpose}` of a channel as Slack has it now, or None when the read is off or fails.
+
+        One live read, never answered from the cache: a topic changes, and the caller shows it as «was»
+        (facts.py). With `remember` the read fills the name cache, so `channel()` after it costs nothing;
+        a caller about to rename the channel passes False, or the old name would answer for 24 h."""
+        if not cid:
+            return None
+        data = self._read("conversations.info", {"channel": cid}, as_bot)
+        if data is None:
+            return None
+        c = data.get("channel") or {}
+        kind = "im" if c.get("is_im") else "mpim" if c.get("is_mpim") else "channel"
+        if remember:
+            self._put(f"chan:{cid}", {"kind": kind, "name": c.get("name") or "", "user": c.get("user") or ""})
+
+        def value(key: str) -> str:
+            v = c.get(key)
+            return v["value"] if isinstance(v, dict) and isinstance(v.get("value"), str) else ""
+
+        return {"kind": kind, "name": c.get("name") or "", "topic": value("topic"), "purpose": value("purpose")}
+
     def channel(self, cid: str | None, as_bot: bool, declared_users: list | None = None) -> tuple[str, bool]:
         """(label, resolved) for a channel id."""
         if not cid:

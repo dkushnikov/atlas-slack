@@ -323,14 +323,16 @@ def test_doctor_reports_both_tokens_and_the_rights_table(monkeypatch, isolated_d
 # --------------------------------------------- the transitional ask carries the profile language
 
 def test_transitional_ask_carries_a_non_default_language(isolated_door_dirs, monkeypatch):
-    """A ru profile's transitional ask ends with `lang: ru`; an en profile's reason has no lang line."""
+    """A ru profile's transitional ask carries `lang: ru` above the gate's `facts:` line (the last line since
+    the compact card got names, tests/test_facts.py); an en profile's reason has no lang line."""
     env = _env("atlas-like", isolated_door_dirs, monkeypatch)
     react = {"method": "reactions.add", "params": {"channel": "C1", "timestamp": "1.2", "name": "ok"}, "as_bot": True}
     out = env.hook(react)
     assert out["permissionDecision"] == "ask" and "lang:" not in out["permissionDecisionReason"]
     env.write(language="ru")
     out = env.hook(react)
-    assert out["permissionDecision"] == "ask" and out["permissionDecisionReason"].endswith("\nlang: ru")
+    lines = out["permissionDecisionReason"].split("\n")
+    assert out["permissionDecision"] == "ask" and lines[-2] == "lang: ru" and lines[-1].startswith("facts: {")
 
 
 # ------------------------------------------------ Codex code review 2026-10-31 — regressions pinned

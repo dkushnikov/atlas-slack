@@ -29,8 +29,14 @@
  * dismissed dialog → deny; text typed under «Type something» is an edit request: a
  * deny whose reason carries the words, so the model reworks and asks again. A deny
  * before the call means nothing reaches Slack. Any failure of the mod falls back to
- * the stock dialog (`next(e)` replay), never to an allow. Reads and transitional
- * writes are untouched. A native notification goes out before the dialog.
+ * the stock dialog (`next(e)` replay), never to an allow. Reads are untouched. A native
+ * notification goes out before the dialog.
+ *
+ * A transitional write (a reaction, a pin, a delete, structure) gets a compact card: the action in
+ * words, the place and the people by name, «was / becomes» for a topic, a description or a rename, the
+ * message behind a reaction, a pin or a delete, and every remaining param. The names of users and
+ * channels come from the gate's `facts:` line (`src/atlas_slack/facts.py`); an id the gate did not look
+ * up (a user group, a file) stays as it is. Before, the card showed every id raw (seen 2026-12-16).
  *
  * Under an organization's policy tier (managed settings, a Team or Enterprise sign-in) the
  * engine's built-in sec-default holds the PreToolUse hook's `ask` over this module's `allow`
@@ -74,8 +80,25 @@ const L: Record<Lang, Record<string, string>> = {
     do: 'Выполнить', doAsk: 'Выполнить?', action: 'Действие: ', byBot: 'от бота', byYou: 'от тебя (твой аккаунт)', where: 'Где:      ', when: 'Когда:    ', message: 'сообщение', user: 'для',
     transitional: '🔏 привязка 🔴 нет · 📓 журнал 🔴 нет — переходный путь (не через ядро двери)',
     mReactAdd: '👍 поставить реакцию :{name}:', mReactRemove: '👎 убрать реакцию :{name}:', mDelete: '🗑 удалить сообщение',
-    mPinAdd: '📌 закрепить сообщение', mPinRemove: '📌 открепить сообщение', mOpen: '💬 открыть DM',
+    mPinAdd: '📌 закрепить сообщение', mPinRemove: '📌 открепить сообщение',
+    mOpen: '💬 открыть личный чат (DM)', mOpenGroup: '💬 открыть групповой чат (group DM)', mReopen: '💬 открыть чат заново',
+    openNote: 'Создаёт чат или открывает существующий. Сообщение не отправляется.',
+    mUnschedule: '🗑 отменить отложенное сообщение',
+    mTopic: '📋 сменить тему канала', mPurpose: '📝 сменить описание канала', mRename: '🔤 переименовать канал',
+    mInvite: '➕ пригласить в канал', mKick: '➖ убрать из канала', mJoin: '📥 вступить в канал', mLeave: '📤 выйти из канала',
+    mArchive: '📦 отправить канал в архив', mUnarchive: '📦 вернуть канал из архива',
+    mCreate: '🆕 создать канал #{name}', private: '(приватный)', mMark: '📖 отметить прочитанным',
+    mFileDelete: '🗑 удалить файл', mFilePublic: '🌐 открыть файл по публичной ссылке', mFilePrivate: '🔒 закрыть публичную ссылку на файл',
+    publicNote: 'Файл сможет открыть любой, у кого есть ссылка, без входа в Slack.',
+    mFilePublish: '📎 завершить загрузку файла', mReminder: '⏰ создать напоминание',
+    mBookmarkAdd: '🔖 добавить закладку в канал', mBookmarkEdit: '🔖 изменить закладку канала', mBookmarkRemove: '🔖 удалить закладку канала',
+    mGroupMembers: '👥 заменить состав группы', groupNote: 'Заменяет весь состав: в группе останутся только перечисленные.',
+    mProfile: '🪪 изменить профиль', mPresence: '🟢 сменить статус присутствия на {presence}',
+    mSnooze: '🔕 включить «не беспокоить» на {num_minutes} мин.', mSnoozeEnd: '🔔 снять паузу уведомлений', mDndEnd: '🔔 выключить «не беспокоить»',
     mOther: 'Slack write: {method}',
+    withWho: 'С кем:    ', whom: 'Кого:     ', wasLine: 'Было:     ', becomesLine: 'Станет:   ', empty: '(пусто)',
+    messageAt: 'сообщение от {when}', msgNoText: '(без текста: вложение или блоки)', msgUnread: 'текст сообщения не прочитан',
+    andMore: 'и ещё {n}', paramsHead: 'Параметры:', notAnId: 'не id', notRead: 'не прочитано', notGiven: 'не задано',
     denyNo: 'atlas-slack: отклонено на карточке — ничего не отправлено',
     denyDismissed: 'atlas-slack: диалог одобрения закрыт (Esc) — ничего не отправлено; спроси человека, что делать дальше',
     denyEdit: 'atlas-slack: правка с карточки — «{t}». Ничего не отправлено: перепиши сообщение с учётом правки и вызови отправку снова (новая карточка).',
@@ -100,8 +123,25 @@ const L: Record<Lang, Record<string, string>> = {
     do: 'Proceed', doAsk: 'Proceed?', action: 'Action:  ', byBot: 'by the bot', byYou: 'by you (your account)', where: 'Where:   ', when: 'When:    ', message: 'message', user: 'for',
     transitional: '🔏 binding 🔴 none · 📓 journal 🔴 none — transitional path (not through the door core)',
     mReactAdd: '👍 add reaction :{name}:', mReactRemove: '👎 remove reaction :{name}:', mDelete: '🗑 delete a message',
-    mPinAdd: '📌 pin a message', mPinRemove: '📌 unpin a message', mOpen: '💬 open a DM',
+    mPinAdd: '📌 pin a message', mPinRemove: '📌 unpin a message',
+    mOpen: '💬 open a DM', mOpenGroup: '💬 open a group DM', mReopen: '💬 reopen a conversation',
+    openNote: 'Creates the conversation or opens the existing one. No message is sent.',
+    mUnschedule: '🗑 cancel a scheduled message',
+    mTopic: '📋 set the channel topic', mPurpose: '📝 set the channel description', mRename: '🔤 rename the channel',
+    mInvite: '➕ invite to the channel', mKick: '➖ remove from the channel', mJoin: '📥 join the channel', mLeave: '📤 leave the channel',
+    mArchive: '📦 archive the channel', mUnarchive: '📦 unarchive the channel',
+    mCreate: '🆕 create the channel #{name}', private: '(private)', mMark: '📖 mark as read',
+    mFileDelete: '🗑 delete a file', mFilePublic: '🌐 open a file by a public link', mFilePrivate: '🔒 revoke the public link of a file',
+    publicNote: 'Anyone with the link can open the file, without signing in to Slack.',
+    mFilePublish: '📎 complete a file upload', mReminder: '⏰ add a reminder',
+    mBookmarkAdd: '🔖 add a channel bookmark', mBookmarkEdit: '🔖 edit a channel bookmark', mBookmarkRemove: '🔖 remove a channel bookmark',
+    mGroupMembers: '👥 replace the members of a user group', groupNote: 'Replaces the whole member list: only the people named here stay.',
+    mProfile: '🪪 change the profile', mPresence: '🟢 set presence to {presence}',
+    mSnooze: '🔕 turn on Do Not Disturb for {num_minutes} min', mSnoozeEnd: '🔔 end the notification snooze', mDndEnd: '🔔 turn off Do Not Disturb',
     mOther: 'Slack write: {method}',
+    withWho: 'With:    ', whom: 'Who:     ', wasLine: 'Was:     ', becomesLine: 'Becomes: ', empty: '(empty)',
+    messageAt: 'the message of {when}', msgNoText: '(no text: an attachment or blocks)', msgUnread: 'the message text was not read',
+    andMore: 'and {n} more', paramsHead: 'Parameters:', notAnId: 'not an id', notRead: 'not read', notGiven: 'not given',
     denyNo: 'atlas-slack: declined on the card — nothing was sent',
     denyDismissed: 'atlas-slack: the approval dialog was closed (Esc) — nothing was sent; ask the person what to do next',
     denyEdit: 'atlas-slack: edit from the person — «{t}». Nothing was sent: rework the message with this edit and call the send again (a new card).',
@@ -121,7 +161,8 @@ type SlackInput = {
 
 /** The gate's prompt without the engine's own prefix, split into its lines. */
 const LANG_RE = /^lang: (ru|en)$/
-/** The profile language the gate attached to a transitional reason (a trailing `lang:` line; absent = en). */
+/** The profile language the gate attached to a transitional reason (a `lang:` line of its trailer, above the
+ *  `facts:` line; absent = en). */
 export function reasonLang(reason: string | undefined): Lang | undefined {
   const m = (reason ?? '').split('\n').map(l => LANG_RE.exec(l.trimEnd())).find(Boolean)
   return m ? (m[1] as Lang) : undefined
@@ -294,9 +335,127 @@ export function blocksText(blocks: unknown[], t: Record<string, string>): string
   return out.filter(l => l.length > 0)
 }
 
+// A transitional write the card names in words. `conversations.open` picks its line by what the call
+// creates (one person, a group, a reopen). Every other method reads «Slack write: <method>».
 const METHOD_KEY: Record<string, string> = {
   'reactions.add': 'mReactAdd', 'reactions.remove': 'mReactRemove', 'chat.delete': 'mDelete',
-  'pins.add': 'mPinAdd', 'pins.remove': 'mPinRemove', 'conversations.open': 'mOpen',
+  'pins.add': 'mPinAdd', 'pins.remove': 'mPinRemove', 'chat.deleteScheduledMessage': 'mUnschedule',
+  'conversations.setTopic': 'mTopic', 'conversations.setPurpose': 'mPurpose', 'conversations.rename': 'mRename',
+  'conversations.invite': 'mInvite', 'conversations.kick': 'mKick', 'conversations.join': 'mJoin',
+  'conversations.leave': 'mLeave', 'conversations.archive': 'mArchive', 'conversations.unarchive': 'mUnarchive',
+  'conversations.create': 'mCreate', 'conversations.mark': 'mMark',
+  'files.delete': 'mFileDelete', 'files.sharedPublicURL': 'mFilePublic', 'files.revokePublicURL': 'mFilePrivate',
+  'files.completeUploadExternal': 'mFilePublish', 'reminders.add': 'mReminder',
+  'bookmarks.add': 'mBookmarkAdd', 'bookmarks.edit': 'mBookmarkEdit', 'bookmarks.remove': 'mBookmarkRemove',
+  'usergroups.users.update': 'mGroupMembers', 'users.profile.set': 'mProfile', 'users.setPresence': 'mPresence',
+  'dnd.setSnooze': 'mSnooze', 'dnd.endSnooze': 'mSnoozeEnd', 'dnd.endDnd': 'mDndEnd',
+}
+// The people of a call get their own line where they are the point of it; elsewhere they sit in «Where».
+const WHO_ROLE: Record<string, 'withWho' | 'whom'> = {
+  'conversations.open': 'withWho', 'conversations.invite': 'whom', 'conversations.kick': 'whom',
+  'usergroups.users.update': 'whom',
+}
+// A line under the people that says what the call does beyond its name.
+const NOTE_KEY: Record<string, string> = {
+  'conversations.open': 'openNote', 'files.sharedPublicURL': 'publicNote', 'usergroups.users.update': 'groupNote',
+}
+// method → the param with the new value; `facts.was` carries the value it replaces under the same key
+const STATE_FIELD: Record<string, string> = {
+  'conversations.setTopic': 'topic', 'conversations.setPurpose': 'purpose', 'conversations.rename': 'name',
+}
+const ID_KEYS = ['channel', 'channel_id', 'channels', 'users', 'user', 'user_id', 'user_ids']   // facts.py ID_KEYS
+export const NAMES_SHOWN = 12     // facts.py MAX_USERS: the gate looks up that many people
+export const PARAM_CAP = 300      // one remaining param on its line
+
+/** What the gate read for a transitional write (`src/atlas_slack/facts.py`): names for the ids in the
+ *  call, the state a structure write replaces, the message a reaction, a pin or a delete points at. */
+export type Facts = {
+  names?: Record<string, string>
+  unresolved?: string[]
+  was?: Record<string, string>
+  was_error?: string
+  msg?: { by?: string; bot?: boolean; text?: string }
+  msg_error?: string
+}
+
+// One line of the reason. `s` lets `.` cross a line separator that JSON leaves raw inside a string.
+const FACTS_RE = /^facts: (\{.*\})$/s
+// The shapes of a user and a channel id: what the gate looks up (facts.py `_USER_RE`, `_CHANNEL_RE`).
+const ID_RE = /^[UWCDG][A-Z0-9]{2,}$/
+
+/** An own property only: a param named `constructor` or `__proto__` must not read the object's prototype. */
+function own<T>(map: Record<string, T> | undefined, key: string): T | undefined {
+  return map !== undefined && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined
+}
+
+// Characters that reorder or hide text and show nothing themselves: the bidi marks, embeddings, overrides
+// and isolates, the zero-width space, the word joiner, the byte-order mark. Built from code points, so the
+// source holds none of them. The joiners of emoji and of scripts that need them (U+200C, U+200D) stay.
+const UNSEEN = new RegExp('[' + [0x200b, 0x200e, 0x200f, 0x2060, 0xfeff].map(c => String.fromCharCode(c)).join('')
+  + String.fromCharCode(0x202a) + '-' + String.fromCharCode(0x202e)
+  + String.fromCharCode(0x2066) + '-' + String.fromCharCode(0x2069) + ']', 'g')
+
+/** A value on one line of the card: no line break, no control character, no unseen mark. A caller's text
+ *  must not start a line that looks like the card's own, move the cursor, or reorder what the person reads. */
+function oneLine(s: string): string {
+  return s.replace(UNSEEN, '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+/** A value that may run over lines: control characters and unseen marks go, and every further line is
+ *  indented under the first, so none of them can pose as a labelled line of the card. */
+function block(s: string, indent: string): string {
+  return s.replace(UNSEEN, '').replace(/\r\n?/g, '\n').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]+/g, ' ')
+    .split('\n').map(l => l.trim()).filter(l => l.length > 0).join('\n' + indent)
+}
+
+function stringMap(v: unknown): Record<string, string> | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) if (typeof x === 'string') out[k] = x
+  return out
+}
+
+/** The gate's `facts:` line. Only the reason's last line counts: the gate writes its facts there, below
+ *  a sentence it folded into one line, so a param cannot put a line of that form in that place. A reason
+ *  that ends otherwise (an older gate, a gate error) gives no facts, and the card shows the ids as they
+ *  are — a missing name is safe, a forged one is not. */
+export function reasonFacts(reason: string | undefined): Facts {
+  const lines = (reason ?? '').split('\n').map(l => l.trimEnd()).filter(l => l.length > 0)
+  const m = FACTS_RE.exec(lines[lines.length - 1] ?? '')
+  if (!m) return {}
+  try {
+    const o = JSON.parse(m[1]!) as Record<string, unknown> | null
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return {}
+    const msg = o.msg && typeof o.msg === 'object' && !Array.isArray(o.msg) ? (o.msg as Record<string, unknown>) : undefined
+    return {
+      names: stringMap(o.names),
+      unresolved: Array.isArray(o.unresolved) ? o.unresolved.filter((x): x is string => typeof x === 'string') : undefined,
+      was: stringMap(o.was),
+      was_error: typeof o.was_error === 'string' ? o.was_error : undefined,
+      msg: msg ? {
+        by: typeof msg.by === 'string' ? msg.by : undefined, bot: msg.bot === true,
+        text: typeof msg.text === 'string' ? msg.text : undefined,
+      } : undefined,
+      msg_error: typeof o.msg_error === 'string' ? o.msg_error : undefined,
+    }
+  } catch {
+    return {}
+  }
+}
+
+function idList(v: unknown): string[] {
+  const raw = typeof v === 'string' ? v.split(',') : Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+  return raw.map(oneLine).filter(s => s.length > 0)
+}
+
+function isTrue(v: unknown): boolean {
+  return v === true || v === 1 || (typeof v === 'string' && ['true', '1'].includes(v.trim().toLowerCase()))
+}
+
+/** A Slack message ts as local time; a number that is no Slack ts (before 2000) stays as it is. */
+function messageTime(ts: unknown, lang: Lang): string | null {
+  const n = typeof ts === 'number' ? ts : typeof ts === 'string' ? Number(ts) : NaN
+  return Number.isFinite(n) && n >= 946684800 ? whenText(n, lang) : null
 }
 
 export const CORE_METHODS = new Set(['chat.postMessage', 'chat.scheduleMessage', 'chat.update', 'chat.postEphemeral',
@@ -328,39 +487,143 @@ function whenText(postAt: unknown, lang: Lang): string | null {
   }
 }
 
-/** A compact card for a write outside the door core (today's gate semantics): what · where · when · text. */
+/** A compact card for a write outside the door core (today's gate semantics).
+ *
+ *  What it shows, in this order: the action in words and the voice · where (the channel by name, the
+ *  message by its time and author, with one line of its text under it) · the people on their own line
+ *  where they are the point of the call · a note where the method does more than its name says · «was /
+ *  becomes» for a topic, a description, a rename · when · the text · every param no line above showed ·
+ *  the door line.
+ *
+ *  User and channel ids become names through the gate's `facts:` line. An id the gate looked up and could
+ *  not resolve is marked; a token in an id param that is no id is marked too, so a caller's word cannot
+ *  read as a name; an id the gate did not look up (a user group, a file, a reason without facts) stays as
+ *  it is. No param is hidden: what has no line of its own is listed under «Parameters». Every value from
+ *  the call or from the facts is printed on one line, or indented under its label: only the card's own
+ *  lines start with a label. The text block is the one exception: it is the message, as on the core card. */
 export function buildTransitionalCard(method: string, params: AnyParams, asBot: boolean, reason: string | undefined, langHint?: Lang): string {
-  const lines = gateLines(reason)
+  const lines = gateLines(reason).filter(l => !FACTS_RE.test(l))
+  const facts = reasonFacts(reason)
   const lang: Lang = langHint ?? 'en'
   const t = L[lang]
-  const key = METHOD_KEY[method]
-  const what = key
-    ? fmt(t[key]!, { name: String(params.name ?? params.filename ?? params.title ?? ''), method })
-    : fmt(t.mOther!, { method })
+  const indent = ' '.repeat(t.where!.length)
+  const used = new Set<string>(['_raw'])
+  const name = (raw: string): string => {
+    const id = oneLine(raw)
+    const known = own(facts.names, id)
+    if (known !== undefined) return oneLine(known)
+    if (!ID_RE.test(id)) return `${id} ${BAD} ${t.notAnId}`
+    return facts.unresolved?.includes(id) ? `${id} ${BAD} ${t.unresolved}` : id
+  }
+  const people = (ids: string[]): string => {
+    const shown = ids.slice(0, NAMES_SHOWN).map(name).join(', ')
+    return ids.length > NAMES_SHOWN ? `${shown} ${fmt(t.andMore!, { n: ids.length - NAMES_SHOWN })}` : shown
+  }
+
+  const users = idList(params.users)
+  const key = method === 'conversations.open'
+    ? (users.length > 1 ? 'mOpenGroup' : users.length === 1 ? 'mOpen' : 'mReopen')
+    : own(METHOD_KEY, method)
+  const template = key ? t[key]! : t.mOther!
+  const vars: Record<string, string | number> = {}
+  for (const [k, v] of Object.entries(params)) {
+    if (typeof v === 'string') vars[k] = oneLine(v)
+    else if (typeof v === 'number') vars[k] = v
+  }
+  vars.method = oneLine(method)
+  for (const m of template.matchAll(/\{(\w+)\}/g)) used.add(m[1]!)
+  let what = fmt(template, vars)
+  if (method === 'conversations.create' && isTrue(params.is_private)) {
+    what += ` ${t.private}`
+    used.add('is_private')
+  }
+
   const place: string[] = []
   const channel = params.channel ?? params.channel_id
-  if (typeof channel === 'string') place.push(channel)
-  if (typeof params.users === 'string') place.push(`${t.user} ${params.users}`)
-  if (typeof params.user === 'string') place.push(`${t.user} ${params.user}`)
+  if (typeof channel === 'string' && channel) {
+    place.push(name(channel))
+    used.add('channel')
+    used.add('channel_id')
+  }
+  const who = [...users, ...(typeof params.user === 'string' ? idList(params.user) : [])]
+  if (users.length) used.add('users')
+  if (typeof params.user === 'string') used.add('user')
+  const role = own(WHO_ROLE, method)
+  if (who.length && !role) place.push(`${t.user} ${people(who)}`)
   const ts = params.timestamp ?? params.ts
-  if (typeof ts === 'string' || typeof ts === 'number') place.push(`${t.message} ${ts}`)
-  if (typeof params.thread_ts === 'string') place.push(fmt(t.inThread!, { ts: params.thread_ts }))
-  const when = method === 'chat.scheduleMessage' ? whenText(params.post_at, lang) : null
+  let quote: string | null = null
+  if (typeof ts === 'string' || typeof ts === 'number') {
+    used.add('timestamp')
+    used.add('ts')
+    const at = messageTime(ts, lang)
+    const by = facts.msg?.by ? oneLine(facts.msg.by) : facts.msg?.bot ? t.bot! : ''
+    place.push((at ? fmt(t.messageAt!, { when: at }) : `${t.message} ${oneLine(String(ts))}`) + (by ? ` (${by})` : ''))
+    const text = facts.msg?.text ? oneLine(facts.msg.text) : ''
+    if (facts.msg) quote = text ? `«${text}»` : t.msgNoText!
+    else if (facts.msg_error) quote = `${BAD} ${t.msgUnread}`
+  }
+  if (typeof params.thread_ts === 'string') {
+    place.push(fmt(t.inThread!, { ts: messageTime(params.thread_ts, lang) ?? oneLine(params.thread_ts) }))
+    used.add('thread_ts')
+  }
+
+  const field = own(STATE_FIELD, method)
+  const change: string[] = []
+  if (field) {
+    used.add(field)
+    const show = (v: string): string => {
+      const shown = field === 'name' ? oneLine(v) : block(v, indent)
+      return shown.length === 0 ? t.empty! : field === 'name' ? `#${shown}` : shown
+    }
+    const was = own(facts.was, field)
+    if (was !== undefined) change.push(`${t.wasLine}${show(oneLine(was))}`)
+    else if (facts.was_error) change.push(`${t.wasLine}${BAD} ${t.notRead}`)
+    const next = params[field]
+    // a call without the new value is not a call that empties it
+    change.push(`${t.becomesLine}${typeof next === 'string' ? show(next) : `${BAD} ${t.notGiven}`}`)
+  }
+
+  const whenRaw = method === 'chat.scheduleMessage' ? params.post_at : method === 'reminders.add' ? params.time : undefined
+  const when = whenRaw === undefined || whenRaw === null ? null
+    : (whenText(whenRaw, lang) ?? (typeof whenRaw === 'string' && oneLine(whenRaw) ? oneLine(whenRaw) : null))
+  if (when) used.add(method === 'reminders.add' ? 'time' : 'post_at')
   const text = typeof params.text === 'string' ? params.text : typeof params.initial_comment === 'string' ? params.initial_comment : ''
+  if (text) used.add(typeof params.text === 'string' ? 'text' : 'initial_comment')
   const shown = text.length > TEXT_CAP ? text.slice(0, TEXT_CAP).trimEnd() + '\n… ' + fmt(t.more!, { n: text.length - TEXT_CAP }) : text
-  // the gate's own explanation (GATE-001 for conversations.open, the transitional label) stays, minus the label
+
+  const rest = Object.entries(params)
+    .filter(([k, v]) => !used.has(k) && v !== undefined && v !== null && v !== '')
+    .map(([k, v]) => `  ${oneLine(k)}: ${paramText(k, v, name, t)}`)
+  const noteKey = own(NOTE_KEY, method)
+  const note = noteKey ? t[noteKey]! : null
+  // the gate's own sentence stays only where it says more than the action line does (a gate error, a hint)
   const gate = (lines[0] ?? '').replace(/\s*\((transitional|переходн)[^)]*\)\s*$/, '')
   return [
     `${t.action}${what} · ${asBot ? t.byBot : t.byYou}`,
     ...(place.length ? [`${t.where}${place.join(' · ')}`] : []),
+    ...(quote ? [`${indent}${quote}`] : []),
+    ...(who.length && role ? [`${t[role]}${people(who)}`] : []),
+    ...(note ? [`${indent}${note}`] : []),
+    ...change,
     ...(when ? [`${t.when}${when}`] : []),
     ...(shown ? ['', t.text!, shown] : []),
-    ...(gate && !key ? ['', gate] : []),
+    ...(rest.length ? ['', t.paramsHead!, ...rest] : []),
+    ...(gate && !key && gate !== fmt(t.mOther!, { method }) ? ['', gate] : []),
     '',
-    `${t.door}${t.transitional}`,
+    `${t.door!.trimEnd().padEnd(t.where!.length)}${t.transitional}`,
     '',
     t.doAsk!,
   ].join('\n')
+}
+
+/** One param the card has no line for: ids by name, anything else on one line; a cut says how much it left out. */
+function paramText(key: string, v: unknown, name: (id: string) => string, t: Record<string, string>): string {
+  if (ID_KEYS.includes(key)) {
+    const ids = idList(v)
+    if (ids.length) return ids.map(name).join(', ')
+  }
+  const flat = oneLine(typeof v === 'string' ? v : JSON.stringify(v) ?? String(v))
+  return flat.length > PARAM_CAP ? flat.slice(0, PARAM_CAP).trimEnd() + '… ' + fmt(t.more!, { n: flat.length - PARAM_CAP }) : flat
 }
 
 /** The language of a built card (its last line is the question). */
@@ -391,7 +654,7 @@ export const register: Register = on => {
     const method = input.method ?? ''
     if (!method || method.startsWith('_')) return verdict
     const core = CORE_METHODS.has(method)
-    // A transitional write has no names resolved; its language comes from the gate's trailing `lang:` line
+    // A transitional reason has no sentence in the profile's language; its language comes from the gate's `lang:` line
     // (a non-default profile language), else from the core prompt we saw last, else en (the profile default).
     const card = core
       ? buildCard(input, verdict.reason)

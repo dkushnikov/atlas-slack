@@ -270,10 +270,19 @@ def hook_output(data: dict, profile=None, prior_reader=None) -> dict:
         fields = v.fields                       # `needed: … · provided: …` on check_missing (v1.12), as on the server
         return _emit("deny", f"atlas-slack refused{tag} — {v.reason}: " + (f"{fields} — " if fields else "") + v.message)
     if v.route != "core":
-        # the transitional reason carries no names and no language; a non-default profile language rides
-        # on a trailing `lang:` line so the card (hooks/approval.tsx) can follow the profile before any core card
+        # The transitional reason is the policy's one sentence, then the gate's own trailer for the compact
+        # card (hooks/approval.tsx): a non-default profile language on a `lang:` line, and always last a
+        # `facts:` line — names for the ids in the call, the state a structure write replaces, the message
+        # a reaction or a delete points at (facts.py). The sentence is folded into one line first, so
+        # nothing a caller put into a param can sit below it and pose as the trailer.
+        from atlas_slack import facts as facts_mod
         lang = getattr(profile, "language", "en")
-        return _emit("ask", v.message + (f"\nlang: {lang}" if lang != "en" else ""))
+        try:
+            facts = facts_mod.card_facts(method, params, as_bot, profile)
+        except Exception:            # the facts are a courtesy; the question must always be asked
+            facts = {}
+        sentence = " ".join(v.message.split())
+        return _emit("ask", sentence + (f"\nlang: {lang}" if lang != "en" else "") + "\n" + facts_mod.line(facts))
 
     # needs-human on the core path → one-time decision bound to the op hash — but only
     # where Claude Code's `ask` reaches a human (permission_mode in the hook input).
