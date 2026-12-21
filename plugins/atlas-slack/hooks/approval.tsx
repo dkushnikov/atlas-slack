@@ -59,6 +59,10 @@ export const BAD = '🔴'
 
 type Lang = 'ru' | 'en'
 
+// The sign that opens an action line: only one with emoji presentation by default (two cells in every
+// renderer). The engine counts a sign with text presentation, such as U+1F3F7, as one cell and re-syncs
+// the column after it (raw pty bytes, 2026-12-16); a terminal that draws it wide puts the next word on it.
+// The wastebasket of the delete lines predates this note.
 const L: Record<Lang, Record<string, string>> = {
   ru: {
     yes: 'Отправить', no: 'Нет', ask: 'Отправить?',

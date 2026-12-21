@@ -357,7 +357,7 @@ Reproduced with a lab plugin on Claude Code 2.1.325, 2.1.328, 2.1.332 and 2.1.33
 
 ## CARD-002 — the compact card of a transitional write shows ids and hides what changes
 
-**Severity:** Medium · **Status:** Fix prepared, not released · **Reported:** 2026-12-16
+**Severity:** Medium · **Status:** Resolved on `main`, no version yet · **Reported:** 2026-12-16 · **Fixed:** 2026-12-21
 
 ### Symptom
 
