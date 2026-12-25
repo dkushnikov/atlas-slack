@@ -4,6 +4,7 @@ Plugin version = `pyproject.toml` = `plugins/atlas-slack/.claude-plugin/plugin.j
 
 ## Unreleased, on `main` since 2026-12-21 — the compact card names people and channels, and shows what a write changes
 
+- **Packaging: `httpx` is a declared dependency.** `src/atlas_slack/tools.py` imports it for `slack_download`, and nothing declared it: it came with `fastmcp`, and a current `fastmcp` (4.2.11 on 2026-12-25) no longer brings it. A fresh `pip install` then failed at `import httpx`, the server could not start, and the GitHub checks were red on every push from 2026-11-16. `pyproject.toml` names `httpx>=0.27`; `uv.lock` gains the two lines of the root package.
 - **No version yet.** The owner's word of 2026-12-21: install it now, with no version bump. The MCP server's code does not change, so nothing needs the restart that a new version forces on every running session (`version_skew`). The hook still stamps 0.8.4. The entry takes its number with the next release.
 
 - **The symptom (2026-12-16).** The compact card of a transitional write showed ids. `conversations.open` read «for U…, U…, U…»: the person approved a chat without knowing with whom. A reaction pointed at «C… · message 1765872000.1234». `conversations.setTopic` and `conversations.setPurpose` showed the method name and nothing else: the new value was only in the JSON of the tool call above the card.
