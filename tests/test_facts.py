@@ -322,9 +322,14 @@ def test_the_line_is_one_line_whatever_a_name_holds():
 
 
 def ask(profile, method, params, as_bot=False):
-    out = hook_output({"tool_name": TOOL, "tool_input": {"method": method, "params": params, "as_bot": as_bot}}, profile)
+    tool_input = {"method": method, "params": params, "as_bot": as_bot}
+    out = hook_output({"tool_name": TOOL, "tool_input": tool_input}, profile)
     hso = out["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "ask" and "updatedInput" not in hso
+    assert hso["permissionDecision"] == "ask"
+    # the ask rewrites the call with the gate's one-time decision and nothing else (tests/test_transitional_decision.py)
+    updated = hso["updatedInput"]
+    assert {k: v for k, v in updated.items() if k != "provenance"} == tool_input
+    assert set(updated["provenance"]) == {"decision"} and set(updated["provenance"]["decision"]) == {"t", "p", "v"}
     return hso["permissionDecisionReason"].split("\n")
 
 

@@ -41,11 +41,16 @@
  * Under an organization's policy tier (managed settings, a Team or Enterprise sign-in) the
  * engine's built-in sec-default holds the PreToolUse hook's `ask` over this module's `allow`
  * and raises the stock dialog after the card: two questions for one send (seen 2026-12-07).
- * So after «Send» on a core card the module leaves a mark for the decision it approved
- * (`mcp-slack-gate.py --card-approved`), and the plugin's PermissionRequest hook answers that
- * second question for a call that carries the mark. A mark that cannot be left costs nothing
- * but the second question. A transitional write has no decision to mark: there the second
- * question stays.
+ * So after «Send» on a core card, and after «Proceed» on a compact card, the module leaves a
+ * mark for the decision it approved (`mcp-slack-gate.py --card-approved`), and the plugin's
+ * PermissionRequest hook answers that second question for a call that carries the mark. A mark
+ * that cannot be left costs nothing but the second question. A call with no decision in it (a
+ * `decision_fallback` profile, a permission mode the profile does not list) leaves no mark:
+ * there the second question stays.
+ *
+ * The door line of the compact card is one yellow sign. The decision of a transitional write
+ * answers the second question only: no server checks it, and no operation row is journaled.
+ * A green binding sign would promise a check that nothing performs.
  */
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -82,7 +87,7 @@ const L: Record<Lang, Record<string, string>> = {
     lblMark: 'пометка', lblPolicyRow: 'строка политики', lblSources: 'источники',
     notify: 'atlas-slack: нужно решение',
     do: 'Выполнить', doAsk: 'Выполнить?', action: 'Действие: ', byBot: 'от бота', byYou: 'от тебя (твой аккаунт)', where: 'Где:      ', when: 'Когда:    ', message: 'сообщение', user: 'для',
-    transitional: '🔏 привязка 🔴 нет · 📓 журнал 🔴 нет — переходный путь (не через ядро двери)',
+    transitional: '🟡 переходный путь: сервер не проверяет решение, журнала операции нет',
     mReactAdd: '👍 поставить реакцию :{name}:', mReactRemove: '👎 убрать реакцию :{name}:', mDelete: '🗑 удалить сообщение',
     mPinAdd: '📌 закрепить сообщение', mPinRemove: '📌 открепить сообщение',
     mOpen: '💬 открыть личный чат (DM)', mOpenGroup: '💬 открыть групповой чат (group DM)', mReopen: '💬 открыть чат заново',
@@ -125,7 +130,7 @@ const L: Record<Lang, Record<string, string>> = {
     lblMark: 'mark', lblPolicyRow: 'policy row', lblSources: 'sources',
     notify: 'atlas-slack: decision needed',
     do: 'Proceed', doAsk: 'Proceed?', action: 'Action:  ', byBot: 'by the bot', byYou: 'by you (your account)', where: 'Where:   ', when: 'When:    ', message: 'message', user: 'for',
-    transitional: '🔏 binding 🔴 none · 📓 journal 🔴 none — transitional path (not through the door core)',
+    transitional: '🟡 transitional path: the server does not check the decision, no operation journal',
     mReactAdd: '👍 add reaction :{name}:', mReactRemove: '👎 remove reaction :{name}:', mDelete: '🗑 delete a message',
     mPinAdd: '📌 pin a message', mPinRemove: '📌 unpin a message',
     mOpen: '💬 open a DM', mOpenGroup: '💬 open a group DM', mReopen: '💬 reopen a conversation',
@@ -637,8 +642,8 @@ export function cardLang(card: string): Lang {
 
 export const MARK_MODE = '--card-approved'
 
-/** The card's word to the door that «Send» was answered for this decision. Best effort: the journal
- *  refuses a token it does not know; without the mark a policy tier's second question still asks. */
+/** The card's word to the door that «Send» or «Proceed» was answered for this decision. Best effort: the
+ *  journal refuses a token it does not know; without the mark a policy tier's second question still asks. */
 async function leaveCardMark($: EngineInterface, decision: unknown): Promise<void> {
   if (decision === undefined || decision === null) return
   try {
@@ -681,7 +686,8 @@ export const register: Register = on => {
       return { decision: 'deny', reason: t.denyDismissed! }
     }
     if (answer === (core ? t.yes : t.do)) {
-      if (core) await leaveCardMark($, input.provenance?.decision)
+      // a core send and a transitional write alike: the mark is for the decision the gate put into the call
+      await leaveCardMark($, input.provenance?.decision)
       return { decision: 'allow', reason: 'atlas-slack: approved on the card' }
     }
     if (answer === t.no || answer.trim() === '') {

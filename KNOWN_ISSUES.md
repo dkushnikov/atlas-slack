@@ -337,13 +337,13 @@ The policy engine refuses `username` / `icon_emoji` / `icon_url` on **every** wr
 ### Resolution (0.5.1)
 The skill carries the minimal form (`{"comm_id": …}`; `cls` now derived from `as_bot`) and the full schema. The door mints `comm_id` when absent (`YYYYMMDD-<4 hex>` from OS entropy; an LLM's «4 random hex» gave 131 distinct suffixes in 160 ledger ids, `7c3e` ×8) and returns it in the result line; `slack_api("_comm_id")` mints one ahead of the draft (the comms skill in `<atlas>` now says so). Hook-side refusals land in `calls` with `caller=hook`.
 
-## CARD-001 — a core send asks twice under an organization's policy tier
+## CARD-001 — a write asks twice under an organization's policy tier
 
-**Severity:** Medium · **Status:** Resolved for core sends (0.8.4); open for transitional writes · **Reported:** 2026-12-07 · **Fixed:** 2026-12-07
+**Severity:** Medium · **Status:** Resolved for core sends (0.8.4) and for transitional writes (unreleased, no version yet); open for a `decision_fallback` profile · **Reported:** 2026-12-07 · **Fixed:** 2026-12-07 (core sends), 2026-12-26 (transitional writes)
 
 ### Symptom
 
-In a session whose Claude sign-in carries an organization's managed settings, a core send raised the approval card and, right after «Send», the stock permission dialog for the same call («Hook PreToolUse:… requires confirmation for this tool»). The same send from a session without a policy tier raised the card alone.
+In a session whose Claude sign-in carries an organization's managed settings, a core send raised the approval card and, right after «Send», the stock permission dialog for the same call («Hook PreToolUse:… requires confirmation for this tool»). The same send from a session without a policy tier raised the card alone. A transitional write (a reaction, a delete, a pin, a channel change) did the same with its compact card.
 
 ### Root cause
 
@@ -353,7 +353,9 @@ Reproduced with a lab plugin on Claude Code 2.1.325, 2.1.328, 2.1.332 and 2.1.33
 
 ### Resolution
 
-`CHANGELOG.md`, 0.8.4: the card's mark and a PermissionRequest hook. Open: transitional writes and a `decision_fallback` profile still ask twice under a policy tier; the stock dialog is drawn for a moment before the hook's answer closes it.
+`CHANGELOG.md`, 0.8.4: the card's mark and a PermissionRequest hook, for the six core sends. `CHANGELOG.md`, Unreleased («one question for a transitional write»): the hook issues a one-time decision for a transitional write too, bound to the method, the params, the voice and the profile; the card marks it, and the PermissionRequest hook answers for it and consumes it. No server checks that decision: it answers the second question only.
+
+Open: a `decision_fallback` profile still asks twice under a policy tier, and so does a transitional write in a session that started before the update, until that session restarts (its card leaves no mark). A mark that cannot be left costs the second question. The stock dialog is drawn for a moment before the hook's answer closes it.
 
 ## CARD-002 — the compact card of a transitional write shows ids and hides what changes
 
@@ -369,4 +371,4 @@ The gate resolved names only for the six core sends (`gate.describe_send`). A tr
 
 ### Resolution
 
-`CHANGELOG.md`, Unreleased: the gate's `facts:` line (`src/atlas_slack/facts.py`) and a card that names people and channels, shows «was / becomes», the message behind a reaction, and every remaining param. Open: under a policy tier the stock dialog after the card (CARD-001) still prints the ids, with the facts as a JSON line; user group, file and canvas ids are not resolved.
+`CHANGELOG.md`, Unreleased: the gate's `facts:` line (`src/atlas_slack/facts.py`) and a card that names people and channels, shows «was / becomes», the message behind a reaction, and every remaining param. Open: where the stock dialog still follows the card under a policy tier (CARD-001: a `decision_fallback` profile, a session that started before the update), it prints the ids, with the facts as a JSON line; user group, file and canvas ids are not resolved.

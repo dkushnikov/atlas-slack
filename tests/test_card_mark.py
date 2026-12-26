@@ -5,7 +5,8 @@ the PreToolUse hook's `ask` stands over the `allow` the card answers at `tool.ch
 raises the stock dialog after the card: two questions for one send. The engine consults
 PermissionRequest hooks for that second question. The card leaves a mark for the decision it approved
 (`--card-approved`), and the PermissionRequest hook (`--permission-request`) answers `allow` for a call
-that carries the mark. These tests pin when it answers and, above all, when it stays silent.
+that carries the mark. These tests pin when it answers and, above all, when it stays silent. They cover
+the core send; the transitional write has its own file, `test_transitional_decision.py`.
 """
 
 import json
@@ -133,9 +134,10 @@ def test_the_fallback_profile_gets_no_mark_and_no_answer(env):
     assert gate.permission_request_output(request_for(forged)) == ALLOW
 
 
-def test_other_tools_and_transitional_writes_get_no_answer(env):
+def test_other_tools_and_a_write_without_a_decision_get_no_answer(env):
     assert gate.permission_request_output({"tool_name": "mcp__plugin_atlas-slack_atlas-slack__slack_download",
                                            "tool_input": {"url": "https://files.example.test/x"}}) is None
+    # a transitional write as the caller wrote it: no decision of the gate in it, so no answer
     reaction = {"method": "reactions.add", "params": {"channel": CHANNEL, "timestamp": "1.2", "name": "eyes"}}
     assert gate.permission_request_output(request_for(reaction)) is None
     assert gate.permission_request_output({"tool_name": TOOL, "tool_input": "not an object"}) is None

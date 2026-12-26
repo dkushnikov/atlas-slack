@@ -12,15 +12,19 @@ server and the library `Door` use):
                 decision token bound to the operation hash and returns it in
                 `updatedInput` (provenance.decision) — Claude Code runs the
                 tool with that input only after the human approves.
-- every other write → "ask", flagged "transitional" (0.4.0 semantics).
+- every other write → "ask", flagged "transitional" (0.4.0 semantics), with a one-time
+                decision token in `updatedInput` as well. It is bound to the method, the
+                params, the voice and the profile. No server checks it: it serves the
+                card's mark and the PermissionRequest answer below.
+- `as_bot` that is not a JSON boolean → "deny" (`invalid_arguments`), for every method.
 
 Two more modes, for the approval card under an organization's policy tier:
 
-- `--card-approved`       run by the card (hooks/approval.tsx) after «Send»: stdin `{"decision": {...}}`,
-                          the journal marks that decision as approved on the card.
-- `--permission-request`  the PermissionRequest hook: answers `allow` for a core send whose decision
+- `--card-approved`       run by the card (hooks/approval.tsx) after «Send» or «Proceed»: stdin
+                          `{"decision": {...}}`, the journal marks that decision as approved on the card.
+- `--permission-request`  the PermissionRequest hook: answers `allow` for a write whose decision
                           carries that mark and still covers the call; prints nothing otherwise, and
-                          the stock dialog asks.
+                          the stock dialog asks. The answer consumes the decision of a transitional write.
 
 Import path: when this file sits in a source checkout (`<repo>/plugins/atlas-slack/hooks/`)
 the checkout's `src/` is preferred — so `claude --plugin-dir <worktree>/plugins/atlas-slack`

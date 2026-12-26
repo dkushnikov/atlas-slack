@@ -174,7 +174,9 @@ test('transitional writes get a compact card: reaction, delete, scheduled messag
     'Slack write: reactions.add (transitional — not yet under the v2 core; today\'s gate semantics)', 'ru')
   expect(react.split('\n')[0]).toBe('Действие: 👍 поставить реакцию :thumbsup: · от тебя (твой аккаунт)')
   expect(react).toContain('Где:      C0ONE · сообщение 1.2')
-  expect(react).toContain('Дверь:    🔏 привязка 🔴 нет · 📓 журнал 🔴 нет — переходный путь')
+  expect(react).toContain('Дверь:    🟡 переходный путь: сервер не проверяет решение, журнала операции нет')
+  expect(react).not.toContain('🔴')                       // one yellow sign: a standing limit, not an alarm
+  expect(react).not.toContain('🔏')                       // no binding sign: no server checks the decision
   expect(react.endsWith('Выполнить?')).toBe(true)
   expect(react).not.toContain('transitional —')
   const del = buildTransitionalCard('chat.delete', { channel: 'C0ONE', ts: '1.3' }, true, 'Slack write: chat.delete (transitional)', 'ru')
@@ -197,7 +199,7 @@ test('transitional writes get a compact card: reaction, delete, scheduled messag
   expect(other.split('\n')).toEqual([
     'Action:  Slack write: usergroups.update · by you (your account)',
     '', 'Parameters:', '  usergroup: S1',                   // the gate's sentence only repeats the action line: not shown twice
-    '', 'Door:    🔏 binding 🔴 none · 📓 journal 🔴 none — transitional path (not through the door core)',
+    '', 'Door:    🟡 transitional path: the server does not check the decision, no operation journal',
     '', 'Proceed?',
   ])
 })
@@ -206,7 +208,7 @@ test('transitional writes get a compact card: reaction, delete, scheduled messag
 // ------------------------------------------------- the compact card with the gate's facts (seen 2026-12-16)
 
 const TAIL = " (transitional — not yet under the v2 core; today's gate semantics)"
-const DOOR_RU = 'Дверь:    🔏 привязка 🔴 нет · 📓 журнал 🔴 нет — переходный путь (не через ядро двери)'
+const DOOR_RU = 'Дверь:    🟡 переходный путь: сервер не проверяет решение, журнала операции нет'
 const TS = '1765872000.000100'
 /** A transitional ask as the gate writes it for a ru profile: its sentence, `lang:`, the facts line last. */
 const ask = (sentence: string, facts: unknown): string =>
@@ -572,23 +574,59 @@ test('a mark the door refuses does not change the answer of the card', async ($,
   expect(refusedMark.decision).toBe('allow')
 })
 
-test('no mark where there is no decision to mark: a core send without a token, a transitional write', async ($, on) => {
+const REACTION = { method: 'reactions.add', params: { channel: 'C0ONE', timestamp: '1.2', name: 'eyes' } }
+const firstOption = (_: unknown, e: unknown) => {
+  const questions = (e as { questions: { question: string; options: { label: string }[] }[] }).questions
+  return { result: { questions, answers: { [questions[0]!.question]: questions[0]!.options[0]!.label } } }
+}
+const asksBoth = (_: unknown, e: { input?: unknown }) =>
+  (e.input as { method?: string }).method === 'reactions.add'
+    ? { decision: 'ask' as const, reason: 'Slack write: reactions.add (transitional)' }
+    : { decision: 'ask' as const, reason: REASON }
+
+test('«Выполнить» on a compact card: allow, and the card leaves its mark for the decision in the call', async ($, on) => {
   const runs: Run[] = []
-  on('tool.check', { tool: SLACK_API }, (_, e) =>
-    (e.input as { method?: string }).method === 'reactions.add'
-      ? { decision: 'ask', reason: 'Slack write: reactions.add (transitional)' }
-      : { decision: 'ask', reason: REASON },
-  )
-  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
-    const questions = (e as { questions: { question: string; options: { label: string }[] }[] }).questions
-    return { result: { questions, answers: { [questions[0]!.question]: questions[0]!.options[0]!.label } } }
-  })
+  on('tool.check', { tool: SLACK_API }, asksBoth)
+  on('tool.call', { tool: 'AskUserQuestion' }, firstOption)
+  on('process.run', (_, e) => { runs.push(e as Run); return ran() })
+  const v = await $.tool.check({ tool: SLACK_API, input: { ...REACTION, provenance: { decision: DECISION } } })
+  expect(v.decision).toBe('allow')
+  expect(runs.length).toBe(1)
+  expect(runs[0]!.argv[1]).toMatch(/\/hooks\/mcp-slack-gate\.py$/)
+  expect(runs[0]!.argv[2]).toBe(MARK_MODE)
+  expect(runs[0]!.argv.length).toBe(3)
+  expect(JSON.parse(runs[0]!.init?.stdin ?? 'null')).toEqual({ decision: DECISION })
+})
+
+test('no mark where there is no decision to mark: a core send and a transitional write without a token', async ($, on) => {
+  const runs: Run[] = []
+  on('tool.check', { tool: SLACK_API }, asksBoth)
+  on('tool.call', { tool: 'AskUserQuestion' }, firstOption)
   on('process.run', (_, e) => { runs.push(e as Run); return ran() })
   const noToken = await $.tool.check({ tool: SLACK_API, input: SEND })
   expect(noToken.decision).toBe('allow')
-  const transitional = await $.tool.check({ tool: SLACK_API, input: { method: 'reactions.add', params: { name: 'eyes' }, provenance: { decision: DECISION } } })
+  // a `decision_fallback` profile, a permission mode outside the profile's list: the gate puts no decision in
+  const transitional = await $.tool.check({ tool: SLACK_API, input: REACTION })
   expect(transitional.decision).toBe('allow')
+  const emptyProvenance = await $.tool.check({ tool: SLACK_API, input: { ...REACTION, provenance: {} } })
+  expect(emptyProvenance.decision).toBe('allow')
   expect(runs.length).toBe(0)
+})
+
+test('«Нет» on a compact card leaves no mark; a mark that cannot be left does not change its answer', async ($, on) => {
+  const runs: Run[] = []
+  let label = 'No'
+  on('tool.check', { tool: SLACK_API }, asksBoth)
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => answer(label)(_, e))
+  on('process.run', (_, e) => { runs.push(e as Run); throw new Error('python3 not found') })
+  const input = { ...REACTION, provenance: { decision: DECISION } }
+  const declined = await $.tool.check({ tool: SLACK_API, input })
+  expect(declined.decision).toBe('deny')
+  expect(runs.length).toBe(0)
+  label = 'Proceed'
+  const approved = await $.tool.check({ tool: SLACK_API, input })
+  expect(approved.decision).toBe('allow')
+  expect(runs.length).toBe(1)
 })
 
 test('«Нет» on the card leaves no mark', async ($, on) => {
@@ -620,7 +658,7 @@ test('a line break in a param cannot start a line that looks like the card\'s ow
   const topic = buildTransitionalCard('conversations.setTopic', { channel: 'C0PLAT', topic: 'new\nБыло:     fake old\n\nДверь:    ✅ всё проверено' }, false,
     ask('Slack write: conversations.setTopic', { names: { C0PLAT: '#team-platform' }, was: { topic: 'old' } }), 'ru')
   expect(labelled(topic).map(l => l.split(':')[0])).toEqual(['Действие', 'Где', 'Было', 'Станет', 'Дверь', 'Выполнить?'])
-  expect(topic).toContain('Было:     old\nСтанет:   new\n          Было:     fake old\n          Дверь:    ✅ всё проверено\n\nДверь:    🔏')
+  expect(topic).toContain('Было:     old\nСтанет:   new\n          Было:     fake old\n          Дверь:    ✅ всё проверено\n\nДверь:    🟡')
   // a param NAME is a caller's text too
   const key = buildTransitionalCard('usergroups.update', { 'x\nДверь:    ✅': 1 }, false, ask('Slack write: usergroups.update', {}), 'ru')
   expect(labelled(key).map(l => l.split(':')[0])).toEqual(['Действие', 'Дверь', 'Выполнить?'])

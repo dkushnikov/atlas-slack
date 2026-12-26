@@ -9,11 +9,13 @@
 The Claude Code hook (`plugins/atlas-slack/hooks/mcp-slack-gate.py`) is a thin
 wrapper around `run_cc_hook()`. Mapping: allow → allow; refuse → deny (reason
 shown to Claude); needs-human → ask with the full provenance as the reason —
-and, for the core path, a one-time decision token in `updatedInput`.
+and a one-time decision token in `updatedInput`: bound to the op hash on the core
+path, bound to {method, params, voice, profile} for a transitional write. A call
+whose `as_bot` is not a JSON boolean → deny (`invalid_arguments`).
 
 The same script has two more modes for the approval card under an organization's policy tier:
-`--card-approved` (the card's mark after «Send», `run_card_approved()`) and `--permission-request`
-(the PermissionRequest hook, `run_cc_permission_request()`).
+`--card-approved` (the card's mark after «Send» or «Proceed», `run_card_approved()`) and
+`--permission-request` (the PermissionRequest hook, `run_cc_permission_request()`).
 """
 
 from __future__ import annotations
@@ -211,6 +213,63 @@ def _prior_reader(profile):
     return lambda m, pr, b: names._read(m, pr, b) or {"ok": False, "error": "read failed"}
 
 
+def _voice_problem(tool_input: dict) -> str | None:
+    """Why the call's voice flag is refused, or None. The hook and the card read `as_bot` by truth value
+    (`bool("no")` is True: the bot's voice); the server's schema parses the strings `"no"` and `"false"`
+    as False (the person's voice). A flag that the two read differently shows one voice and writes in the
+    other, so only a JSON boolean passes (one rule: `0` and `1`, which both sides read alike, are refused
+    too); an absent flag is the person's voice on both sides. Which values
+    arrive depends on the client: Claude Code 2.1.341 turns the string `"false"` into a boolean before the
+    hook and hands `"no"` and `0` on as they are (lab, 2026-12-26)."""
+    if "as_bot" not in tool_input or isinstance(tool_input["as_bot"], bool):
+        return None
+    got = tool_input["as_bot"]
+    return (f"as_bot must be a JSON boolean (true or false), got {type(got).__name__} {str(got)[:40]!r} — "
+            "the hook and the server may read such a value as different voices; call again with as_bot: true "
+            "(the bot's voice) or as_bot: false (your voice)")
+
+
+def _transitional_hash(method: str, params: dict, as_bot: bool, profile) -> str:
+    """What a transitional decision is bound to: the method, every param but the rendering flag `_raw`,
+    the voice and the door profile's name. The same function as for a core send, with no provenance."""
+    from atlas_slack.provenance import op_hash
+    return op_hash(method, params, as_bot, None, profile.name)
+
+
+def _transitional_input(data: dict, tool_input: dict, method: str, params: dict, as_bot: bool,
+                        profile, journal) -> dict | None:
+    """The `updatedInput` of a transitional ask: the call with a one-time decision of this hook in
+    `provenance.decision`, or None where the call goes on as the caller wrote it.
+
+    The decision is for the card's mark and the PermissionRequest answer under an organization's policy
+    tier (`permission_request_output`). No server checks it: the ask and the card are the gate, as before.
+
+    A decision in the call this ask rewrites is always this hook's own. No decision is issued for a `decision_fallback`
+    profile, for a permission mode outside the profile's `decision_permission_modes`, without a journal,
+    or when the decision row cannot be written. On each of those branches a `decision` that the caller put
+    into `provenance` is taken out of the call: the PermissionRequest hook must never see it."""
+    caller_prov = tool_input.get("provenance")
+    caller_prov = caller_prov if isinstance(caller_prov, dict) else {}
+    wire = {k: val for k, val in caller_prov.items() if k != "decision"}
+    stripped = {**tool_input, "provenance": wire} if "decision" in caller_prov else None
+    mode = data.get("permission_mode")
+    if profile.decision_fallback or journal is None:
+        return stripped
+    if mode is not None and mode not in profile.decision_permission_modes:
+        return stripped
+    from atlas_slack import __version__ as _ver
+    try:
+        bound = _transitional_hash(method, params, as_bot, profile)
+        token = decision_mod.issue_token(decision_mod.load_secret(profile.journal_dir), bound)
+        sid = str(data.get("session_id") or "")[:36]
+        journal.store_decision(token, bound, decision_mod.ADAPTER_CC_HOOK + f" v={_ver} transitional"
+                               + (f" session={sid}" if sid else ""))
+    except Exception:                # the decision serves the second question only; the first is always asked
+        return stripped
+    wire["decision"] = {"t": token, "p": profile.name, "v": _ver}
+    return {**tool_input, "provenance": wire}
+
+
 def hook_output(data: dict, profile=None, prior_reader=None) -> dict:
     """Claude Code PreToolUse decision for one hook payload. `prior_reader` overrides the live read (tests)."""
     tool_name = data.get("tool_name", "") or ""
@@ -226,6 +285,15 @@ def hook_output(data: dict, profile=None, prior_reader=None) -> dict:
         return _emit("ask", f"Slack write: {short}")
 
     profile = profile or load_profile()
+    bad_voice = _voice_problem(tool_input)
+    if bad_voice:
+        # before the verdict: nothing is evaluated, noted or asked for a call whose voice is unreadable
+        try:
+            open_journal(profile.journal_dir).record_call(
+                str(tool_input.get("method") or "")[:80], "refused", caller="hook", error_code="invalid_arguments")
+        except Exception:            # the call-journal row is best effort; the refusal is not
+            pass
+        return _emit("deny", f"atlas-slack refused — invalid_arguments: {bad_voice}")
     v, journal = verdict_for(tool_input, profile)
     method, params, as_bot, prov_in = _parts(tool_input)
 
@@ -282,7 +350,12 @@ def hook_output(data: dict, profile=None, prior_reader=None) -> dict:
         except Exception:            # the facts are a courtesy; the question must always be asked
             facts = {}
         sentence = " ".join(v.message.split())
-        return _emit("ask", sentence + (f"\nlang: {lang}" if lang != "en" else "") + "\n" + facts_mod.line(facts))
+        reason = sentence + (f"\nlang: {lang}" if lang != "en" else "") + "\n" + facts_mod.line(facts)
+        # A one-time decision rides in the call, as for a core send: the card marks it after «Proceed», and
+        # under an organization's policy tier the PermissionRequest hook answers the second question for it.
+        updated = (_transitional_input(data, tool_input, method, params, as_bot, profile, journal)
+                   if v.route == "transitional" else None)
+        return _emit("ask", reason, updated)
 
     # needs-human on the core path → one-time decision bound to the op hash — but only
     # where Claude Code's `ask` reaches a human (permission_mode in the hook input).
@@ -351,7 +424,13 @@ def run_cc_hook() -> None:
 # The engine consults PermissionRequest hooks for that second question. So the card leaves a mark for
 # the decision it approved, and the PermissionRequest hook answers `allow` for a call that carries it.
 # The mark changes nothing where no policy tier is seated: there the card's `allow` stands and nothing asks.
-# Its cost there is one short python process per core send, before the card's `allow`.
+# Its cost there is one short python process per write that carries a decision, before the card's `allow`.
+#
+# A transitional write (a reaction, a delete, a pin, structure) takes the same road: the PreToolUse hook
+# issues a decision bound to {method, params, voice, profile} (`_transitional_input`), the card marks it
+# after «Proceed», and the hook here answers for it. No server checks a transitional decision, so this
+# answer consumes it: one «Proceed», one answer. Where no policy tier is seated nobody reads the decision
+# or the mark; the journal drops each at its next write after a day.
 #
 # The `decision_fallback` profile gets neither a mark nor an answer. There the PreToolUse hook writes no
 # token into the call, so a `provenance.decision` that reaches these functions came from the caller, not
@@ -368,7 +447,8 @@ def _decision_of(tool_input: dict):
 
 
 def card_approved(data: dict, profile=None) -> dict:
-    """The card's word that the person answered «Send» for one decision: `{"decision": {"t": …}}`.
+    """The card's word that the person answered «Send» (a core send) or «Proceed» (a transitional write)
+    for one decision: `{"decision": {"t": …}}`.
 
     Marks the decision row in the journal. Refuses a token this door did not issue, a used one and an
     expired one: a mark is only ever set beside a live decision."""
@@ -396,10 +476,12 @@ def card_approved(data: dict, profile=None) -> dict:
 def permission_request_output(data: dict, profile=None) -> dict | None:
     """Claude Code PermissionRequest answer for one hook payload.
 
-    `allow` only for a core send whose decision the card already approved: the token covers the call as
-    it stands now (same text, target, voice, class), its row is unused and inside its window, and the
-    card's mark is there and fresh. The mark is taken: one «Send», one answer. In every other case None —
-    the hook prints nothing and the stock dialog asks the person."""
+    `allow` only for a write whose decision the card already approved: the token covers the call as it
+    stands now, its row is unused and inside its window, and the card's mark is there and fresh. A core
+    send is covered by its op hash (same text, target, voice, class). A transitional write is covered by
+    the hash of its method, params, voice and profile, computed again from the call. The mark is taken:
+    one «Send», one answer. A transitional decision is consumed here as well, because no server does it.
+    In every other case None — the hook prints nothing and the stock dialog asks the person."""
     tool_name = data.get("tool_name", "") or ""
     tool_input = data.get("tool_input") or {}
     if tool_name.split("__")[-1] != "slack_api" or not isinstance(tool_input, dict):
@@ -411,14 +493,29 @@ def permission_request_output(data: dict, profile=None) -> dict | None:
     profile = profile or load_profile()
     if profile.decision_fallback:
         return None
+    if _voice_problem(tool_input):
+        return None                 # the PreToolUse hook denies such a call; a belt for a call that skipped it
     v, journal = verdict_for(tool_input, profile, record_sighting=False)
-    if v.decision != NEEDS_HUMAN or v.route != "core" or journal is None:
+    if v.decision != NEEDS_HUMAN or journal is None:
         return None
-    dc = decision_mod.check(decision, v.op_hash, journal, profile.journal_dir, False)
+    if v.route == "core":
+        bound = v.op_hash
+    elif v.route == "transitional":
+        # the modes where the PreToolUse hook issues a transitional decision, read again from this payload
+        mode = data.get("permission_mode")
+        if mode is not None and mode not in profile.decision_permission_modes:
+            return None
+        method, params, as_bot, _ = _parts(tool_input)
+        bound = _transitional_hash(method, params, as_bot, profile)
+    else:
+        return None
+    dc = decision_mod.check(decision, bound, journal, profile.journal_dir, False)
     if not dc.ok:
         return None
     if not journal.take_card_approved(token, CARD_MARK_MAX_AGE_S):
         return None
+    if v.route == "transitional" and not journal.consume_decision(token):
+        return None                 # of two answers for one decision, one consumes it
     return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
 
 
