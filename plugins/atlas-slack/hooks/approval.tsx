@@ -55,11 +55,16 @@
  * answers the second question only: no server checks it, and no operation row is journaled.
  * A green binding sign would promise a check that nothing performs.
  *
- * Every card fits the engine's limit on one question (`ASK_CAP`). Claude Code 2.1.358 refuses a longer
- * question and draws no dialog (seen 2026-12-28: a text of 1,662 characters made a card of 2,244). A card
+ * Every card fits the engine's limit on one question (`ASK_CAP`) by the module's count. Claude Code 2.1.358
+ * refuses a longer question and draws no dialog (seen 2026-12-28: a text of 1,662 characters made a card of
+ * 2,244). The dialog counts a question in its own way: it writes a class of characters as `<U+XXXX>`
+ * and counts that, so the module measures a card with `askLength`, not with `.length`. The module knows that
+ * class as far as it was measured: a character that the dialog rewrites and the module does not know can still
+ * make the dialog refuse a card near the limit. Then the deny says that Claude Code refused it (`denyRefused`),
+ * and nothing is sent. A card
  * that is shown carries its head lines, its door lines and its question whole, and it claims nothing the
- * module did not do. The module cuts the message text first: the card says «показано X из Y знаков» under
- * the part it shows, and that line is never cut. A card that is still too long gets a last guard
+ * module did not do. The module cuts the message text first (a text that is no longer than its own «shown» line
+ * stays whole): the card says «показано X из Y знаков» under the part it shows, and that line is never cut. A card that is still too long gets a last guard
  * (`fitQuestion`): it shortens only the lines between the text and the door lines (blocks, the thread
  * line, params). A compact card cuts a long param at `PARAM_CAP` and says how much it left out.
  *
@@ -81,16 +86,21 @@ import type { EngineInterface, Register } from 'claude-code'
 
 const SLACK_API = 'mcp__plugin_atlas-slack_atlas-slack__slack_api'
 export const HEADER = 'Slack'
-/** The longest question the engine's question dialog (AskUserQuestion) takes, in JavaScript string length
- *  (`.length`, UTF-16 code units). Claude Code 2.1.358 refuses a longer one with an InputValidationError and
- *  draws no dialog: 2,000 is drawn, 2,001 is refused (lab, 2026-12-28). 2.1.341 had no such rule. Every card
- *  that this module hands to `$.ui.ask` is at most this long. */
+/** The longest question the engine's question dialog (AskUserQuestion) takes, as the dialog counts it.
+ *  Claude Code 2.1.358 refuses a longer one with an InputValidationError and draws no dialog: 2,000 is drawn,
+ *  2,001 is refused (lab, 2026-12-28). 2.1.341 had no such rule. Every card that this module hands to `$.ui.ask`
+ *  counts at most this by the module's count of the dialog's rule (`askLength`). Two kinds of number stand in the
+ *  module's texts, each in its own unit. The length of a card against this limit: the module's count of the
+ *  dialog's rule (`askLength`). The characters of a text or a param («показано X из Y знаков»,
+ *  «не показано N знаков», «ещё N симв.»): JavaScript `.length`, where a character outside the BMP, as most emoji
+ *  are, is two. */
 export const ASK_CAP = 2000
-/** The most of a message text that a card shows. An upper bound only: on a real card the question limit
- *  (`ASK_CAP`, shared with the head and the door lines) cuts the text sooner. */
+/** The most of a message text that a card shows, in `.length` (the unit of «показано X»). An upper bound only: on
+ *  a real card the question limit (`ASK_CAP`, shared with the head and the door lines) cuts the text sooner. */
 export const TEXT_CAP = 2000
-/** The longest part of one text line in one `$.ui.log` call of the full text printed above a cut card. The
- *  terminal draws the first 2,000 characters of one call (a remote surface 10,000), so a part stays below that. */
+/** The longest part of one text line in one `$.ui.log` call of the full text printed above a cut card, by the
+ *  module's count (`askLength`). The terminal draws the first 2,000 characters of one call (a remote surface
+ *  10,000), so a part stays below that. */
 export const LOG_PART = 1900
 /** The most rows that the module prints above a card, its head rows included. The classic (non-fullscreen)
  *  renderer of 2.1.358 drew only the last 200 rows of a 300-row print before the card (lab, 2026-12-28): the first
@@ -107,6 +117,10 @@ type Lang = 'ru' | 'en'
 // renderer). The engine counts a sign with text presentation, such as U+1F3F7, as one cell and re-syncs
 // the column after it (raw pty bytes, 2026-12-16); a terminal that draws it wide puts the next word on it.
 // The wastebasket of the delete lines predates this note.
+// One string holds a character that the measure counts as rewritten: the pencil of `edit` (U+270F with the selector
+// U+FE0F). Without the selector the pencil has text presentation, so it stays. The dialog drew it as the emoji, not
+// as `<U+FE0F>` (lab, 2026-12-28); `askLength` still counts its selector as 8, which costs an edit card 7 characters
+// of the text's room.
 const L: Record<Lang, Record<string, string>> = {
   ru: {
     yes: 'Отправить', no: 'Нет', ask: 'Отправить?',
@@ -119,7 +133,7 @@ const L: Record<Lang, Record<string, string>> = {
     shownOf: 'показано {x} из {y} знаков — полный текст в транскрипте выше',
     cardCut: 'карточка сокращена до предела Claude Code: не показано {n} знаков — полная карточка в транскрипте выше',
     fullHead: 'полный текст сообщения, {y} знаков; на карточке ниже показано {x}',
-    fullCardHead: 'полная карточка, {y} знаков; Claude Code показывает не больше {cap}, карточка ниже сокращена',
+    fullCardHead: 'полная карточка, {y} знаков по счёту плагина; Claude Code показывает не больше {cap}, карточка ниже сокращена',
     fullParamHead: 'полное значение {key}, {y} знаков; на карточке ниже показано {x}',
     door: 'Дверь:  ', addressee: '👤 адресат', unresolved: 'id не распознан', voice: '🎙 голос', bot: 'бот', person: '{sender} + 💙',
     binding: '🔏 привязка', journal: '📓 журнал', policy: '📜 политика', builtin: 'встроенная строгая', cicero: '🎯 Cicero', resend: '🔁 повтор',
@@ -154,10 +168,10 @@ const L: Record<Lang, Record<string, string>> = {
     andMore: 'и ещё {n}', paramsHead: 'Параметры:', notAnId: 'не id', notRead: 'не прочитано', notGiven: 'не задано',
     denyNo: 'atlas-slack: отклонено на карточке — ничего не отправлено',
     denyDismissed: 'atlas-slack: диалог одобрения закрыт (Esc) — ничего не отправлено; спроси человека, что делать дальше',
-    denyRefused: 'atlas-slack: Claude Code отказался показать карточку одобрения ({why}) — ничего не отправлено. Не повторяй тот же вызов без изменений: скажи человеку эту причину.',
-    denyNoTool: 'atlas-slack: Claude Code ответил, что в этой сессии нет инструмента вопросов (AskUserQuestion), поэтому карточку одобрения показать нельзя — ничего не отправлено. Так бывает в фоновой сессии и в запуске без терминала. Скажи это человеку: отправка работает из сессии во вкладке терминала.',
+    denyRefused: 'atlas-slack: Claude Code отказался показать карточку одобрения ({why}) — ничего не отправлено. Не сокращай и не дели текст из-за этого отказа: карточку строит плагин, а не ты. Не делай этот вызов снова, пока человек не скажет: передай ему эту причину.',
+    denyNoTool: 'atlas-slack: Claude Code ответил, что в этой сессии нет инструмента вопросов (AskUserQuestion), поэтому карточку одобрения показать нельзя — ничего не отправлено. Так было в запуске без терминала. Скажи это человеку: отправка работает из сессии во вкладке терминала.',
     denyNoAnswer: 'atlas-slack: карточка одобрения не получила ответа ({why}) — ничего не отправлено; спроси человека, что делать дальше',
-    denyFixed: 'atlas-slack: самая короткая карточка, какую может собрать модуль, — {n} знаков при пределе Claude Code в {cap}: шапка, текст или строка «показано X из Y», строка о сокращении карточки (если ей есть что сокращать), строки двери и вопрос. Поэтому карточки нет — ничего не отправлено. Не сокращай текст сообщения или blocks: в этом числе текст уже сведён к строке «показано X из Y», а blocks в него не входят. Если длинные твои собственные заявленные проверки (provenance.checks), сократи их и вызови отправку снова. Если длинное что-то другое (строка intention: в файле ledger, имя адресата или файла, новая тема, описание или название, люди вызова, цитата сообщения), скажи это человеку и ничего не меняй.',
+    denyFixed: 'atlas-slack: самая короткая карточка, какую может собрать модуль, — {n} знаков по его счёту при пределе Claude Code в {cap}: шапка, текст или строка «показано X из Y», строка о сокращении карточки (если ей есть что сокращать), строки двери и вопрос. Поэтому карточки нет — ничего не отправлено. Не сокращай текст сообщения или blocks: в этом числе текст уже занимает не больше одной строки «показано X из Y», а blocks в него не входят. Если длинные твои собственные заявленные проверки (provenance.checks), сократи их и вызови отправку снова. Если длинное что-то другое (строка intention: в файле ledger, имя адресата или файла, новая тема, описание или название, люди вызова, цитата сообщения, прежний текст правки), скажи это человеку и ничего не меняй.',
     denyRows: 'atlas-slack: над карточкой пришлось бы напечатать {parts} — всего {n} строк при пределе {max}, поэтому карточки нет — ничего не отправлено. Скажи это человеку и сделай то, что он выберет.',
     partText: 'текст сообщения', partParam: 'значение параметра {key}', partCard: 'всю карточку', partRows: '{what} ({n} строк)',
     denyPrint: 'atlas-slack: полный текст не удалось напечатать над карточкой, поэтому карточки нет — ничего не отправлено; спроси человека, что делать дальше',
@@ -175,7 +189,7 @@ const L: Record<Lang, Record<string, string>> = {
     shownOf: 'shown {x} of {y} characters — full text in the transcript above',
     cardCut: 'card shortened to the Claude Code limit: {n} characters not shown — the full card is in the transcript above',
     fullHead: 'the full message text, {y} characters; the card below shows {x}',
-    fullCardHead: 'the full card, {y} characters; Claude Code shows at most {cap}, so the card below is shortened',
+    fullCardHead: 'the full card, {y} characters by the plugin\'s count; Claude Code shows at most {cap}, so the card below is shortened',
     fullParamHead: 'the full value of {key}, {y} characters; the card below shows {x}',
     door: 'Door:   ', addressee: '👤 recipient', unresolved: 'id unresolved', voice: '🎙 voice', bot: 'bot', person: '{sender} + 💙',
     binding: '🔏 binding', journal: '📓 journal', policy: '📜 policy', builtin: 'built-in strict', cicero: '🎯 Cicero', resend: '🔁 resend',
@@ -210,10 +224,10 @@ const L: Record<Lang, Record<string, string>> = {
     andMore: 'and {n} more', paramsHead: 'Parameters:', notAnId: 'not an id', notRead: 'not read', notGiven: 'not given',
     denyNo: 'atlas-slack: declined on the card — nothing was sent',
     denyDismissed: 'atlas-slack: the approval dialog was closed (Esc) — nothing was sent; ask the person what to do next',
-    denyRefused: 'atlas-slack: Claude Code refused to show the approval card ({why}) — nothing was sent. Do not repeat the same call unchanged: tell the person this reason.',
-    denyNoTool: 'atlas-slack: Claude Code says this session has no question tool (AskUserQuestion), so no approval card can be shown — nothing was sent. This happens in a background session and in a run without a terminal. Tell the person so: the send works from a session in a terminal tab.',
+    denyRefused: 'atlas-slack: Claude Code refused to show the approval card ({why}) — nothing was sent. Do not shorten or split the text because of this refusal: the plugin builds the card, not you. Do not make this call again until the person says so: tell the person this reason.',
+    denyNoTool: 'atlas-slack: Claude Code says this session has no question tool (AskUserQuestion), so no approval card can be shown — nothing was sent. Seen in a run without a terminal. Tell the person so: the send works from a session in a terminal tab.',
     denyNoAnswer: 'atlas-slack: the approval card got no answer ({why}) — nothing was sent; ask the person what to do next',
-    denyFixed: 'atlas-slack: the shortest card the module can build is {n} characters against the Claude Code limit of {cap}: the head, the text or its «shown X of Y» line, the line that says the card is shortened (where it has lines to shorten), the door lines and the question. So there is no card — nothing was sent. Do not shorten the message text or the blocks: in that number the text is already down to its «shown X of Y» line, and the blocks are not in it. If your own declared checks (provenance.checks) are long, shorten them and call the send again. If anything else is long (the intention: line of the ledger file, a recipient or a file name, a new topic, description or name, the people of the call, a quoted message), tell the person and change nothing.',
+    denyFixed: 'atlas-slack: the shortest card the module can build is {n} characters by its count against the Claude Code limit of {cap}: the head, the text or its «shown X of Y» line, the line that says the card is shortened (where it has lines to shorten), the door lines and the question. So there is no card — nothing was sent. Do not shorten the message text or the blocks: in that number the text already takes no more than its one line «shown X of Y», and the blocks are not in it. If your own declared checks (provenance.checks) are long, shorten them and call the send again. If anything else is long (the intention: line of the ledger file, a recipient or a file name, a new topic, description or name, the people of the call, a quoted message, the prior text of an edit), tell the person and change nothing.',
     denyRows: 'atlas-slack: the module would have to print {parts} above the card — {n} rows in all, against a limit of {max} — so there is no card and nothing was sent. Tell the person and do what the person chooses.',
     partText: 'the message text', partParam: 'the value of the param {key}', partCard: 'the whole card', partRows: '{what} ({n} rows)',
     denyPrint: 'atlas-slack: the full text could not be printed above the card, so there is no card — nothing was sent; ask the person what to do next',
@@ -273,23 +287,24 @@ function fmt(s: string, vars: Record<string, string | number>): string {
 }
 
 /** A param that the compact card cut at `PARAM_CAP`: its key, its whole value as the card's line writes it, and
- *  how many characters of that value the card shows. */
+ *  how many characters (`.length`) of that value the card shows. */
 export type CutParam = { key: string; value: string; shown: number }
 
 /** A card as the module asks it, and what it cuts.
  *  - `card`: the question; `''` where `over` is set. `lang`: the card's language.
- *  - `text`, `shown`: the message text, and how many of its characters the card shows.
+ *  - `text`, `shown`: the message text, and how many of its characters (`.length`) the card shows.
  *  - `full`: the card with nothing cut (the text and every param whole), only where the last guard shortened it.
  *  - `params`: the params that the compact card cut, only where some were cut.
  *  - `over`: set where even the shortest card the module can build runs over `ASK_CAP`; its value is that card's
- *    length. That card is the head, the text or its «shown X of Y» line, the note that the card is shortened
- *    (where it has lines to shorten), the door lines and the question. Then there is no card: the module denies
- *    the call. */
+ *    length by the module's count (`askLength`). That card is the head, the text or its «shown X of Y» line, the
+ *    note that the card is shortened (where it has lines to shorten), the door lines and the question. Then there
+ *    is no card: the module denies the call. */
 export type CardPlan = { card: string; lang: Lang; text: string; shown: number; full?: string; params?: CutParam[]; over?: number }
 
 /** The plan of a card from its parts: the head (down to the text's label), the message text (or the words for no
  *  text), the lines that the last guard may shorten (blocks, the thread line, params), and the door lines with the
- *  question. `fullMiddle` is the middle with nothing cut, for `full`. */
+ *  question. `fullMiddle` is the middle with nothing cut, for `full`. The text gets the room, in the module's count,
+ *  that the other lines leave of `ASK_CAP`. */
 function planParts(head: string[], text: string, noText: string, middle: string[], door: string[], lang: Lang,
   fullMiddle: string[] = middle): CardPlan {
   const t = L[lang]
@@ -305,8 +320,132 @@ function planParts(head: string[], text: string, noText: string, middle: string[
   return { card: fit.card, lang, text, shown: fitted.shown, full: [...head, ...(whole ? [whole] : []), ...fullMiddle, ...door].join('\n') }
 }
 
-/** The joined length of some card lines (`[]` is 0). */
+// The characters that the question dialog of Claude Code 2.1.358 rewrites as `<U+XXXX>` before it counts a question.
+// The module takes two things as the class: these code-point ranges, and every code point with no character assigned
+// (`UNASSIGNED`). Measured one by one on the real engine with a lab plugin, 2026-12-28, each between two letters:
+// 22 named characters (U+00AD, U+034F, U+0600, U+061C, U+115F, U+180E, U+200B to U+200E, U+202E, U+2028, U+2029,
+// U+2060, U+2066, U+3164, U+FE00, U+FE0F, U+FEFF, U+FFA0, U+FFF9, U+E0061) and 9 unassigned code points (U+0378,
+// U+2065, U+FDD0, U+FFFE, U+1FFFE, U+E1000, U+FFFFE, U+10FFFE, U+10FFFF; the last two cost 8, `REWRITE_COST_SIX_DIGITS`).
+// U+1107F is a member by another lab cell. The rest of the ranges is read
+// from lists in the engine's binary, not seen. So the module knows the class as far as it was measured: a character
+// that the dialog rewrites and the module does not know can still make the dialog refuse a card near the limit. The
+// deny then says that Claude Code refused the card (`denyRefused`), and nothing is sent.
+// The module counts more than the dialog in two places, and each costs the card 7 characters of room. The dialog keeps
+// a character of the class inside an emoji sequence (a heart with its selector, a keycap, a family joined by U+200D, a
+// tag flag; the module's own pencil U+270F U+FE0F was drawn raw too), and it adds nothing for a `<U+` that is not a
+// whole literal form. The module does no emoji detection and counts both. A card that it never cuts can then get no
+// card (the shortest-card deny) where the dialog would still have shown it.
+// The source holds none of the characters. The ranges rise and do not overlap: `inClass` stops at the first range
+// above the character, and then asks whether it is unassigned.
+export const REWRITTEN: ReadonlyArray<readonly [number, number]> = [
+  [0x00ad, 0x00ad], [0x034f, 0x034f], [0x0600, 0x0605], [0x061c, 0x061c], [0x06dd, 0x06dd], [0x070f, 0x070f],
+  [0x0890, 0x0891], [0x08e2, 0x08e2], [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x200b, 0x200f],
+  [0x2028, 0x202e], [0x2060, 0x206f], [0x3164, 0x3164], [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xffa0, 0xffa0],
+  [0xfff0, 0xfffb], [0x1107f, 0x1107f], [0x110bd, 0x110bd], [0x110cd, 0x110cd], [0x13430, 0x1343f], [0x16fe4, 0x16fe4],
+  [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0xe0000, 0xe0fff],
+]
+// `BMP_ANSWER` keeps answers drawn from this list, so the list cannot change after the module loads.
+for (const range of REWRITTEN) Object.freeze(range)
+Object.freeze(REWRITTEN)
+/** What the dialog adds to `.length` for one rewritten character, and for one literal text of the rewritten form. */
+const REWRITE_COST = 7
+/** What the dialog adds for a rewritten character from U+100000 up: its form has six hex digits, ten characters for
+ *  two units (`<U+10FFFF>`). Measured for U+10FFFE and U+10FFFF; U+FFFFE, with five digits, adds `REWRITE_COST`. */
+const REWRITE_COST_SIX_DIGITS = 8
+
+/** A code point with no character assigned (general category Cn, the noncharacters among them), as the JavaScript
+ *  engine that runs the module knows it. A lone surrogate half is Cs, not Cn. */
+const UNASSIGNED = /^\p{Cn}$/u
+
+/** Whether a code point is in the class: in a range, or unassigned. */
+function inClass(c: number): boolean {
+  if (c < 0x00ad) return false
+  for (let k = 0; k < REWRITTEN.length; k++) {  // in rising order: a character below a range is in none of the later ones
+    const r = REWRITTEN[k]!
+    if (c < r[0]) break
+    if (c <= r[1]) return true
+  }
+  return c >= 0x0378 && UNASSIGNED.test(String.fromCodePoint(c))   // nothing below U+0378 is unassigned
+}
+
+/** The answer of `inClass` for each code point of the BMP, kept as the module meets it (0 not asked yet, 1 no, 2 yes).
+ *  A card is measured many times, most of its characters lie in the BMP, and the test runner of Claude Code runs the
+ *  module far slower than plain Bun: without this, one test of 2,200 cards ran past its 5 s. */
+const BMP_ANSWER = new Uint8Array(0x10000)
+
+function rewritten(c: number): boolean {
+  if (c < 0x00ad) return false
+  if (c > 0xffff) return inClass(c)
+  let v = BMP_ANSWER[c]!
+  if (v === 0) {
+    v = inClass(c) ? 2 : 1
+    BMP_ANSWER[c] = v
+  }
+  return v === 2
+}
+
+/** True where `s` holds, at `i`, the start of a literal text of the rewritten form: `<U+` or `<u+`. The dialog
+ *  rewrites the `<` of a whole literal form (measured: `<U+2028>`, `<u+2028>`, `<U+1F600>`). It adds nothing for
+ *  `<U+` alone, `<U+20>` or `<U+2028` with no closing sign; the module counts every `<U+` and `<u+`, which costs room
+ *  only. */
+function tokenAt(s: string, i: number): boolean {
+  return s.charCodeAt(i) === 0x3c && (s.charCodeAt(i + 1) | 0x20) === 0x75 && s.charCodeAt(i + 2) === 0x2b
+}
+
+/** The length of a question as the module counts the dialog of Claude Code 2.1.358. The dialog writes a character
+ *  of the class (`REWRITTEN` and every unassigned code point) as `<U+XXXX>`: eight characters for one UTF-16 unit,
+ *  nine for two units with five hex digits, ten with six (only U+10FFFE and U+10FFFF, both measured). So each adds
+ *  `REWRITE_COST`, and one from U+100000 up adds `REWRITE_COST_SIX_DIGITS`. A literal text of that form adds
+ *  `REWRITE_COST`: the dialog rewrites its `<`
+ *  (every `<U+` and `<u+` is counted here, `tokenAt`). Every other character counts as its `.length`, a lone surrogate
+ *  half and a private-use character among them. A card that is 2,000 by `.length` and holds one character of the
+ *  class between letters is refused; a soft hyphen inside a word was seen drawn as `<U+00AD>`. */
+export function askLength(s: string): number {
+  let extra = 0
+  for (let i = 0; i < s.length; i++) {
+    const u = s.charCodeAt(i)
+    if (u < 0x00ad) {                                // the common case: one unit, in no range, never unassigned
+      if (u === 0x3c && tokenAt(s, i)) extra += REWRITE_COST
+      continue
+    }
+    const c = s.codePointAt(i)!
+    if (rewritten(c)) extra += c >= 0x100000 ? REWRITE_COST_SIX_DIGITS : REWRITE_COST
+    if (c > 0xffff) i++
+  }
+  return s.length + extra
+}
+
+/** The longest head of `s` that the module counts as at most `room` (`room` may be below zero: then `''`). It never
+ *  ends inside a surrogate pair. Each character costs what `askLength` gives it. A `<` that starts a literal `<U+` or
+ *  `<u+` costs its `REWRITE_COST` at once, so a head is never counted for less than `askLength` gives. */
+export function headFit(s: string, room: number): string {
+  let used = 0
+  let i = 0
+  while (i < s.length) {
+    const u = s.charCodeAt(i)
+    let units = 1
+    let cost = 1
+    if (u < 0x00ad) {
+      if (u === 0x3c && tokenAt(s, i)) cost += REWRITE_COST
+    } else {
+      const c = s.codePointAt(i)!
+      if (c > 0xffff) { units = 2; cost = 2 }
+      if (rewritten(c)) cost += c >= 0x100000 ? REWRITE_COST_SIX_DIGITS : REWRITE_COST
+    }
+    if (used + cost > room) break
+    used += cost
+    i += units
+  }
+  return s.slice(0, i)
+}
+
+/** The joined length of some card lines by the module's count (`[]` is 0). */
 function joinedLength(lines: readonly string[]): number {
+  return lines.length ? askLength(lines.join('\n')) : 0
+}
+
+/** The joined `.length` of some card lines (`[]` is 0): the unit of the counts that a card shows. */
+function rawLength(lines: readonly string[]): number {
   return lines.length ? lines.join('\n').length : 0
 }
 
@@ -317,16 +456,20 @@ function headOf(s: string, n: number): string {
   return last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head
 }
 
-/** The message text as a card shows it in `room` characters. The text stays whole when it fits `room` and
- *  `TEXT_CAP`. Otherwise the card shows the text's head and, under it, a line that says how many of the text's
- *  characters it shows («показано X из Y знаков»). `room` may be less than that line, or below zero: then the
- *  card shows the line alone. The last guard (`fitQuestion`) never cuts the text part: it shortens the lines
- *  after it, or there is no card. */
+/** The message text as a card shows it in `room` characters of the module's count. The text stays whole when the
+ *  module counts it within `room` and its `.length` is within `TEXT_CAP`. Otherwise the card shows the text's head
+ *  and, under it, a line that says how many of the text's characters (`.length`) it shows («показано X из Y
+ *  знаков»). `room` may be less than that line, or below zero: then the card shows the line alone, unless the text
+ *  itself counts no more than that line: then the text stays whole, so the shortest card holds the shorter of the two.
+ *  The last guard (`fitQuestion`) never cuts the text part: it shortens the lines after it, or there is no card. */
 export function fitText(text: string, room: number, t: Record<string, string>): { body: string; shown: number } {
-  if (text.length <= Math.min(TEXT_CAP, room)) return { body: text, shown: text.length }
+  if (text.length <= TEXT_CAP && askLength(text) <= room) return { body: text, shown: text.length }
   const line = (x: number) => '… ' + fmt(t.shownOf!, { x, y: text.length })
-  // the line with X = Y is the longest the line can be: X never exceeds Y
-  const head = headOf(text, Math.min(TEXT_CAP, room - line(text.length).length - 1)).trimEnd()
+  // a text no longer than its own «shown 0 of Y» line: the cut could only make the card longer
+  if (text.length <= TEXT_CAP && askLength(text) <= askLength(line(0))) return { body: text, shown: text.length }
+  // the line with X = Y is the longest the line can be: X never exceeds Y. X and Y are `.length` of the text;
+  // the room is the module's count, and `TEXT_CAP` bounds the head in `.length`
+  const head = headOf(headFit(text, room - askLength(line(text.length)) - 1), TEXT_CAP).trimEnd()
   return { body: head ? `${head}\n${line(head.length)}` : line(0), shown: head.length }
 }
 
@@ -334,27 +477,31 @@ export function fitText(text: string, room: number, t: Record<string, string>): 
  *  long blocks, a long thread line, long params. Then the card keeps `top` (the head, the shown text and its
  *  «shown X of Y» line) and `bottom` (the door lines and the question) whole. Of `middle` it keeps the lines in
  *  order while they fit, then the head of the first line that does not fit. One line after them says how many
- *  characters it left out. Where even the shortest card (`top`, that line with the whole middle left out,
- *  `bottom`; with no middle: `top` and `bottom`) runs over `ASK_CAP`, there is no card: `over` is its length. */
+ *  characters (`.length`) it left out. Every comparison with `ASK_CAP` is in the module's count (`askLength`).
+ *  Where even the shortest card (`top`, that line with the whole middle left out, `bottom`; with no middle: `top`
+ *  and `bottom`) runs over `ASK_CAP`, there is no card: `over` is its length by the module's count. */
 export function fitQuestion(top: readonly string[], middle: readonly string[], bottom: readonly string[], t: Record<string, string>):
   { card: string; cut: boolean; over?: undefined } | { card?: undefined; cut?: undefined; over: number } {
   const whole = [...top, ...middle, ...bottom].join('\n')
-  if (whole.length <= ASK_CAP) return { card: whole, cut: false }
-  if (middle.length === 0) return { over: whole.length }
+  const counted = askLength(whole)
+  if (counted <= ASK_CAP) return { card: whole, cut: false }
+  if (middle.length === 0) return { over: counted }
   const note = (n: number) => '… ' + fmt(t.cardCut!, { n })
   // The shortest card the module can build: every middle line left out, and the note that says so. Its note is
   // the longest a note of this card can be (the count of characters left out never exceeds the whole middle).
-  const shortest = joinedLength([...top, note(middle.join('\n').length), ...bottom])
+  // The note counts in `.length`; the room is the module's count.
+  const shortest = joinedLength([...top, note(rawLength(middle)), ...bottom])
   if (shortest > ASK_CAP) return { over: shortest }
   let room = ASK_CAP - shortest
   const kept: string[] = []
   for (const l of middle) {
-    if (l.length + 1 <= room) { kept.push(l); room -= l.length + 1; continue }
-    const part = headOf(l, room - 1)
+    const cost = askLength(l) + 1
+    if (cost <= room) { kept.push(l); room -= cost; continue }
+    const part = headFit(l, room - 1)
     if (part.length > 0) kept.push(part)
     break
   }
-  const left = middle.join('\n').length - kept.join('\n').length
+  const left = rawLength(middle) - rawLength(kept)
   return { card: [...top, ...kept, note(left), ...bottom].join('\n'), cut: true }
 }
 
@@ -531,7 +678,9 @@ const STATE_FIELD: Record<string, string> = {
 }
 const ID_KEYS = ['channel', 'channel_id', 'channels', 'users', 'user', 'user_id', 'user_ids']   // facts.py ID_KEYS
 export const NAMES_SHOWN = 12     // facts.py MAX_USERS: the gate looks up that many people
-export const PARAM_CAP = 300      // one remaining param on its line
+// One remaining param on its line, in `.length`: a cap of its own, not the question limit. The card as a whole is
+// still measured in the module's count (`fitQuestion`).
+export const PARAM_CAP = 300
 
 /** What the gate read for a transitional write (`src/atlas_slack/facts.py`): names for the ids in the
  *  call, the state a structure write replaces, the message a reaction, a pin or a delete points at. */
@@ -787,7 +936,7 @@ export function planTransitionalCard(method: string, params: AnyParams, asBot: b
   return cutParams.length ? { ...planned, params: cutParams } : planned
 }
 
-/** One param the card has no line for: ids by name, anything else on one line, at most `cap` characters. A cut
+/** One param the card has no line for: ids by name, anything else on one line, at most `cap` characters (`.length`). A cut
  *  says how much it left out, and the cut param goes into `cut`, so that the module prints its whole value above
  *  the card. */
 function paramText(key: string, v: unknown, name: (id: string) => string, t: Record<string, string>, cap: number,
@@ -811,7 +960,8 @@ export function cardLang(card: string): Lang {
 /** The lines that the module prints into the transcript above a card that does not show its text whole: a head
  *  line, then the text, one `$.ui.log` call for each of its lines. The terminal of 2.1.358 does not break a
  *  `$.ui.log` text at a line break: it draws one glyph (U+FFFD) in its place and keeps one row (lab, 2026-12-28).
- *  So each line of the text is a call of its own. A line longer than `LOG_PART` goes out in parts of `LOG_PART`.
+ *  So each line of the text is a call of its own. A line longer than `LOG_PART` goes out in parts of at most
+ *  `LOG_PART`, in the module's count.
  *  Control characters become spaces, so the text cannot move the terminal's cursor. The engine draws each call
  *  under the plugin's name («∷ atlas-slack: …»), so the head line does not name the plugin again. */
 export function fullTextLog(text: string, shown: number, lang: Lang): string[] {
@@ -820,9 +970,10 @@ export function fullTextLog(text: string, shown: number, lang: Lang): string[] {
 
 /** The lines printed above a card that the last guard shortened: a head line, then the whole card (its text and
  *  every param whole), one call for each of its lines, as `fullTextLog` prints a text. The card's note («the full
- *  card is in the transcript above») points here. */
+ *  card is in the transcript above») points here. The head line sets the card's length beside the limit, so it
+ *  gives the length by the module's count (`askLength`). */
 export function fullCardLog(full: string, lang: Lang): string[] {
-  return [fmt(L[lang].fullCardHead!, { y: full.length, cap: ASK_CAP }), ...logLines(full)]
+  return [fmt(L[lang].fullCardHead!, { y: askLength(full), cap: ASK_CAP }), ...logLines(full)]
 }
 
 /** The lines printed above a compact card for one param that it cut at `PARAM_CAP`: a head line with the key, then
@@ -869,15 +1020,17 @@ function wellFormed(s: string): string {
   return from === 0 ? s : out + s.slice(from)
 }
 
-/** The rows of a printed text: one for each line, a line longer than `LOG_PART` in parts. Every part holds at least
- *  one character, so the loop always ends; no part ends on the first half of a surrogate pair. */
+/** The rows of a printed text: one for each line, a line longer than `LOG_PART` (in the module's count) in parts.
+ *  Every part holds at least one character, so the loop always ends; no part ends on the first half of a surrogate
+ *  pair. */
 function logLines(text: string): string[] {
   const out: string[] = []
   const clean = wellFormed(text).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ' ')
   for (const line of clean.split('\n')) {
     let rest = line
     do {
-      let part = headOf(rest, LOG_PART)
+      // by the module's count: whether `$.ui.log` rewrites the same characters was not measured, and a part fits either way
+      let part = headFit(rest, LOG_PART)
       if (part.length === 0) part = rest.slice(0, (rest.codePointAt(0) ?? 0) > 0xffff ? 2 : 1)
       out.push(part)
       rest = rest.slice(part.length)
