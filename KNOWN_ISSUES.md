@@ -372,3 +372,51 @@ The gate resolved names only for the six core sends (`gate.describe_send`). A tr
 ### Resolution
 
 `CHANGELOG.md`, Unreleased: the gate's `facts:` line (`src/atlas_slack/facts.py`) and a card that names people and channels, shows «was / becomes», the message behind a reaction, and every remaining param. Open: where the stock dialog still follows the card under a policy tier (CARD-001: a `decision_fallback` profile, a session that started before the update), it prints the ids, with the facts as a JSON line; user group, file and canvas ids are not resolved.
+
+## CARD-003 — a long text makes a card that Claude Code refuses, and the module calls it an Esc
+
+**Severity:** High · **Status:** Resolved, unreleased (no version yet) · **Reported:** 2026-12-28 · **Fixed:** 2026-12-28
+
+### Symptom
+
+A send of a long text was denied before the person saw a card. The deny reason read «the approval dialog was closed (Esc)», so the model asked the person what to do next. The person had pressed nothing. The same send under Claude Code 2.1.341 drew the card.
+
+### Root cause
+
+Claude Code 2.1.358 refuses a question of `AskUserQuestion` that is longer than 2,000 characters (JavaScript string length) with an `InputValidationError`. It draws no dialog. 2.1.341 has no such rule. The card is one question, and the module cut the message text only at 2,000 characters. The head and door lines then took the card over the limit: a text of 1,662 characters made a card of 2,244. `$.ui.ask` threw within milliseconds, and the catch around it turned every throw into the Esc reason. One text so stood for four causes, each seen in the lab: an Esc, a refused question, a session with no question tool, and a key sequence that the engine read as an Esc.
+
+### Resolution
+
+`CHANGELOG.md`, Unreleased («the card fits the question limit»). Every card is at most 2,000 characters (`ASK_CAP`). A card that is shown carries its head lines, its door lines and its question whole. The module cuts the message text first, and the card says how much of the text it shows; that line is never cut. A last guard shortens only the lines between the text and the door lines. A compact card cuts a long param and says how much it left out. Before the card, the module prints into the transcript three things that a card cuts: the whole text, the whole value of each cut param, or the whole card where the last guard shortened it (what it does not print: CARD-004). Where it cannot keep that, it shows no card and denies the call with the cause: even the shortest card runs over the limit, the print needs more than 150 rows, or the print threw. The deny reason of a card with no answer names the cause that the start of the engine's reason shows, and quotes that reason.
+
+Limits that stay:
+
+- **The row limit.** A print of more than 150 rows gets no card. In the lab the classic renderer drew only the last 200 rows of a 300-row print before the card, and the first rows were on screen nowhere; the fullscreen renderer drew them all. 150 rows keep the head row of the print on screen in the classic renderer. For a longer print the deny names what is too long, and the person decides what to do.
+- **The count is in UTF-16 code units.** X, Y and the limit count JavaScript string length, as the engine does: an emoji counts as 2, a flag as 4.
+- **A remote surface was not checked.** The print and the card were looked at on the terminal only. The types say that a remote surface draws the first 10,000 characters of one `$.ui.log` call.
+- **A failed print that the engine swallows.** Under 2.1.358 `$.ui.log` returns even where a hook on `ui.log` throws or denies, so the module cannot see that failure. It denies only where its own `$.ui.log` call throws.
+- **The engine's reason is cut.** The engine passes only about the first 120 characters of its refusal into the throw, so a quoted reason can end mid-word.
+- **The row limit counts `$.ui.log` calls, not screen lines.** A row of 1,900 characters fills many lines of a terminal. In the lab, in the classic renderer, 150 rows of 250 characters and 150 rows of 1,890 characters (about 282,000 characters) all stood on screen before the card, the head row included. A narrower terminal was not tried.
+- **Two long sends in one model message.** The engine asks them one after the other: the first print, the first card, then the second print and the second card (lab, 2.1.358). The second print stands below the first card in the transcript.
+- A session that started before the update keeps the old card until it restarts.
+
+## CARD-004 — what a card still does not show
+
+**Severity:** Medium · **Status:** Open: the owner decides what the card must show for each item · **Reported:** 2026-12-28
+
+### Symptom
+
+A card that fits, and is shown, can still leave out part of what the call sends or touches. The module prints into the transcript only three things that a card cuts (the message text, a param over 300 characters, and the whole card where the last guard shortened it). The rest stays as the card shows it.
+
+### What the card does not show, with the evidence in the code
+
+- **`attachments` on a core send.** `planCard` reads only `params.text` (or `initial_comment`) and `params.blocks` (`hooks/approval.tsx`, `const rawText = upload ? …` and `const blocks = …`); the gate's prompt does not name `attachments` either (`src/atlas_slack/gate.py` has no such word), and the policy takes `attachments` as the new content of a `chat.update` (`src/atlas_slack/policy.py`, `and not params.get("attachments")`). Neither the card nor the transcript names them, and the door line stays green: its binding and journal marks are constant (`${t.binding} ${OK}`).
+- **Block types the card cannot render.** `blocksText` draws `header`, `section`, `context`, `divider` and `image`; any other block is one line `[<type> block — not rendered on the card]` (`default: out.push(fmt(t.blockHidden!, …))`).
+- **A button of a section, and what is not text in a context block.** `blocksText` reads the `text` and the `fields` of a section and the text of each element of a context block. It does not read a section's `accessory` (a button with its URL, an image) or a context element that is an image.
+- **Names past 12.** On an invite, a removal, a new chat or a user group the card names 12 people and counts the rest (`NAMES_SHOWN = 12`; the gate looks up `MAX_USERS = 12` in `src/atlas_slack/facts.py`).
+- **An edit's prior text past 400 characters.** The gate writes the prior text on one line, cut at `TEXT_BLOCK = 400` (`src/atlas_slack/gate.py`, `one_line(prior.get("text") or "", TEXT_BLOCK)`); the card shows that line under «Было / Was».
+- **The quoted message behind a delete, a reaction or a pin.** The gate reads one line of it, cut at `PREVIEW_MAX = 200` (`src/atlas_slack/facts.py`); the card shows that line.
+
+### Resolution
+
+None yet. For each item the owner decides what the card must show: the whole of it, a print above the card, a mark on the door line, or nothing more.

@@ -14,7 +14,7 @@
  * rewrite are never drawn; live checks 2026-10-31).
  *
  * The card, per the owner's sketch: where to (name · chat / thread / thread + channel ·
- * now), from whom (voice and mark), intention (from the ledger), the text (≤ 2000) —
+ * now), from whom (voice and mark), intention (from the ledger), the text (as much as `ASK_CAP` leaves) —
  * for an edit «Было / Станет» (the prior text comes from the gate's `было:` line, read by
  * the door, not claimed by the agent), for an upload the file and its comment,
  * for an ephemeral the one viewer —
@@ -28,9 +28,12 @@
  * decision token travels inside `e.input`, live-verified 2026-10-31). «No», a
  * dismissed dialog → deny; text typed under «Type something» is an edit request: a
  * deny whose reason carries the words, so the model reworks and asks again. A deny
- * before the call means nothing reaches Slack. Any failure of the mod falls back to
- * the stock dialog (`next(e)` replay), never to an allow. Reads are untouched. A native
- * notification goes out before the dialog.
+ * before the call means nothing reaches Slack. These failures deny the call: even the shortest card over
+ * the limit, a print of more than `MAX_PRINT_ROWS` rows, a print call that throws, every throw of
+ * `$.ui.ask`. Other caught failures do not deny, among them: a throw of `$.ui.notify` (a courtesy: the card still comes)
+ * and a card mark that cannot be left (it costs only the second question under a policy tier). An error
+ * that the handler does not catch falls back to the stock dialog (`next(e)` replay), never to an allow.
+ * Reads are untouched. A native notification goes out before the dialog.
  *
  * A transitional write (a reaction, a pin, a delete, structure) gets a compact card: the action in
  * words, the place and the people by name, «was / becomes» for a topic, a description or a rename, the
@@ -51,12 +54,48 @@
  * The door line of the compact card is one yellow sign. The decision of a transitional write
  * answers the second question only: no server checks it, and no operation row is journaled.
  * A green binding sign would promise a check that nothing performs.
+ *
+ * Every card fits the engine's limit on one question (`ASK_CAP`). Claude Code 2.1.358 refuses a longer
+ * question and draws no dialog (seen 2026-12-28: a text of 1,662 characters made a card of 2,244). A card
+ * that is shown carries its head lines, its door lines and its question whole, and it claims nothing the
+ * module did not do. The module cuts the message text first: the card says «показано X из Y знаков» under
+ * the part it shows, and that line is never cut. A card that is still too long gets a last guard
+ * (`fitQuestion`): it shortens only the lines between the text and the door lines (blocks, the thread
+ * line, params). A compact card cuts a long param at `PARAM_CAP` and says how much it left out.
+ *
+ * Three things that a card cuts, the module prints whole into the transcript first (`printRows`, `$.ui.log`,
+ * one call per line), then shows the card: the message text, a param cut at `PARAM_CAP`, and the whole card
+ * where the last guard shortened it. It prints nothing else that a card does not show: the prior text of an
+ * edit (the gate cuts it at 400 characters), the quoted message behind a delete, a reaction or a pin, a block
+ * the card cannot render, the names past 12, `attachments` (KNOWN_ISSUES.md CARD-004). Where it cannot keep
+ * its print, it shows no card and denies the call with a reason that names the cause: even the shortest card
+ * runs over the limit, the print needs more than `MAX_PRINT_ROWS` rows, or a `$.ui.log` call of the print
+ * threw. (Under 2.1.358 `$.ui.log` returns even where a hook on `ui.log` fails, so such a failure does not
+ * reach the module.)
+ *
+ * `$.ui.ask` throws for more than one cause: an Esc, a question the engine refused, a session with no
+ * question tool. The deny reason names the cause that the start of the engine's reason shows
+ * (`askFailure`), never a cause it did not check.
  */
 import type { EngineInterface, Register } from 'claude-code'
 
 const SLACK_API = 'mcp__plugin_atlas-slack_atlas-slack__slack_api'
 export const HEADER = 'Slack'
-export const TEXT_CAP = 2000       // 43 of 44 production sends fit (2026-10-31); longer → tail + Pane later
+/** The longest question the engine's question dialog (AskUserQuestion) takes, in JavaScript string length
+ *  (`.length`, UTF-16 code units). Claude Code 2.1.358 refuses a longer one with an InputValidationError and
+ *  draws no dialog: 2,000 is drawn, 2,001 is refused (lab, 2026-12-28). 2.1.341 had no such rule. Every card
+ *  that this module hands to `$.ui.ask` is at most this long. */
+export const ASK_CAP = 2000
+/** The most of a message text that a card shows. An upper bound only: on a real card the question limit
+ *  (`ASK_CAP`, shared with the head and the door lines) cuts the text sooner. */
+export const TEXT_CAP = 2000
+/** The longest part of one text line in one `$.ui.log` call of the full text printed above a cut card. The
+ *  terminal draws the first 2,000 characters of one call (a remote surface 10,000), so a part stays below that. */
+export const LOG_PART = 1900
+/** The most rows that the module prints above a card, its head rows included. The classic (non-fullscreen)
+ *  renderer of 2.1.358 drew only the last 200 rows of a 300-row print before the card (lab, 2026-12-28): the first
+ *  rows were on screen nowhere. A print that needs more rows gets no card: the module denies the call. */
+export const MAX_PRINT_ROWS = 150
 
 export const OK = '✅'
 export const WARN = '🟡'
@@ -77,12 +116,17 @@ const L: Record<Lang, Record<string, string>> = {
     was: 'Было:', becomes: 'Станет:', wasUnread: '⚠ не прочитано', file: 'Файл:    ', noComment: '(без комментария)',
     botVoice: '(голос бота)', personVoice: '(твоим голосом, пометка 💙 {bot})',
     more: 'ещё {n} симв. — полный текст в транскрипте выше', noText: '(без текста: {n} blocks)', inThread: '(в тред {ts})',
+    shownOf: 'показано {x} из {y} знаков — полный текст в транскрипте выше',
+    cardCut: 'карточка сокращена до предела Claude Code: не показано {n} знаков — полная карточка в транскрипте выше',
+    fullHead: 'полный текст сообщения, {y} знаков; на карточке ниже показано {x}',
+    fullCardHead: 'полная карточка, {y} знаков; Claude Code показывает не больше {cap}, карточка ниже сокращена',
+    fullParamHead: 'полное значение {key}, {y} знаков; на карточке ниже показано {x}',
     door: 'Дверь:  ', addressee: '👤 адресат', unresolved: 'id не распознан', voice: '🎙 голос', bot: 'бот', person: '{sender} + 💙',
     binding: '🔏 привязка', journal: '📓 журнал', policy: '📜 политика', builtin: 'встроенная строгая', cicero: '🎯 Cicero', resend: '🔁 повтор',
     waived: '🧾 проверки', waivedWhy: 'сняты политикой (у адресата нет читателя-человека)',
     declared: 'Контекст проверил:  ', nothing: 'ничего не заявлено', missing: 'Не проверено:       ',
     defaultSender: 'ты', defaultBot: 'бот', defaultBotVoice: 'Голос бота.', defaultPersonVoice: 'Твоим голосом.',
-    blocks: 'Blocks ({n}):', blockHidden: '[блок {type} — не отображается на карточке; полный payload в вызове инструмента выше]',
+    blocks: 'Blocks ({n}):', blockHidden: '[блок {type} — не отображается на карточке]',
     lblCicero: 'Cicero (голос и контекст)', lblRecipient: 'адресат и регистр', lblVoice: 'голос', lblDisclosure: 'раскрытие участия ассистента',
     lblMark: 'пометка', lblPolicyRow: 'строка политики', lblSources: 'источники',
     notify: 'atlas-slack: нужно решение',
@@ -110,6 +154,14 @@ const L: Record<Lang, Record<string, string>> = {
     andMore: 'и ещё {n}', paramsHead: 'Параметры:', notAnId: 'не id', notRead: 'не прочитано', notGiven: 'не задано',
     denyNo: 'atlas-slack: отклонено на карточке — ничего не отправлено',
     denyDismissed: 'atlas-slack: диалог одобрения закрыт (Esc) — ничего не отправлено; спроси человека, что делать дальше',
+    denyRefused: 'atlas-slack: Claude Code отказался показать карточку одобрения ({why}) — ничего не отправлено. Не повторяй тот же вызов без изменений: скажи человеку эту причину.',
+    denyNoTool: 'atlas-slack: Claude Code ответил, что в этой сессии нет инструмента вопросов (AskUserQuestion), поэтому карточку одобрения показать нельзя — ничего не отправлено. Так бывает в фоновой сессии и в запуске без терминала. Скажи это человеку: отправка работает из сессии во вкладке терминала.',
+    denyNoAnswer: 'atlas-slack: карточка одобрения не получила ответа ({why}) — ничего не отправлено; спроси человека, что делать дальше',
+    denyFixed: 'atlas-slack: самая короткая карточка, какую может собрать модуль, — {n} знаков при пределе Claude Code в {cap}: шапка, текст или строка «показано X из Y», строка о сокращении карточки (если ей есть что сокращать), строки двери и вопрос. Поэтому карточки нет — ничего не отправлено. Не сокращай текст сообщения или blocks: в этом числе текст уже сведён к строке «показано X из Y», а blocks в него не входят. Если длинные твои собственные заявленные проверки (provenance.checks), сократи их и вызови отправку снова. Если длинное что-то другое (строка intention: в файле ledger, имя адресата или файла, новая тема, описание или название, люди вызова, цитата сообщения), скажи это человеку и ничего не меняй.',
+    denyRows: 'atlas-slack: над карточкой пришлось бы напечатать {parts} — всего {n} строк при пределе {max}, поэтому карточки нет — ничего не отправлено. Скажи это человеку и сделай то, что он выберет.',
+    partText: 'текст сообщения', partParam: 'значение параметра {key}', partCard: 'всю карточку', partRows: '{what} ({n} строк)',
+    denyPrint: 'atlas-slack: полный текст не удалось напечатать над карточкой, поэтому карточки нет — ничего не отправлено; спроси человека, что делать дальше',
+    quote: '«{why}»', noReason: 'Claude Code не назвал причину',
     denyEdit: 'atlas-slack: правка с карточки — «{t}». Ничего не отправлено: перепиши сообщение с учётом правки и вызови отправку снова (новая карточка).',
   },
   en: {
@@ -120,12 +172,17 @@ const L: Record<Lang, Record<string, string>> = {
     was: 'Was:', becomes: 'Becomes:', wasUnread: '⚠ not read', file: 'File:    ', noComment: '(no comment)',
     botVoice: '(bot voice)', personVoice: '(your voice, marked 💙 {bot})',
     more: '{n} more chars — full text in the transcript above', noText: '(no text: {n} blocks)', inThread: '(thread {ts})',
+    shownOf: 'shown {x} of {y} characters — full text in the transcript above',
+    cardCut: 'card shortened to the Claude Code limit: {n} characters not shown — the full card is in the transcript above',
+    fullHead: 'the full message text, {y} characters; the card below shows {x}',
+    fullCardHead: 'the full card, {y} characters; Claude Code shows at most {cap}, so the card below is shortened',
+    fullParamHead: 'the full value of {key}, {y} characters; the card below shows {x}',
     door: 'Door:   ', addressee: '👤 recipient', unresolved: 'id unresolved', voice: '🎙 voice', bot: 'bot', person: '{sender} + 💙',
     binding: '🔏 binding', journal: '📓 journal', policy: '📜 policy', builtin: 'built-in strict', cicero: '🎯 Cicero', resend: '🔁 resend',
     waived: '🧾 checks', waivedWhy: 'waived by policy (no human reader)',
     declared: 'Context checked:  ', nothing: 'nothing declared', missing: 'Not checked:      ',
     defaultSender: 'you', defaultBot: 'the bot', defaultBotVoice: 'Bot voice.', defaultPersonVoice: 'In your voice.',
-    blocks: 'Blocks ({n}):', blockHidden: '[{type} block — not rendered on the card; full payload in the tool call above]',
+    blocks: 'Blocks ({n}):', blockHidden: '[{type} block — not rendered on the card]',
     lblCicero: 'Cicero (voice and context)', lblRecipient: 'recipient and register', lblVoice: 'voice', lblDisclosure: 'disclosure of the assistant',
     lblMark: 'mark', lblPolicyRow: 'policy row', lblSources: 'sources',
     notify: 'atlas-slack: decision needed',
@@ -153,6 +210,14 @@ const L: Record<Lang, Record<string, string>> = {
     andMore: 'and {n} more', paramsHead: 'Parameters:', notAnId: 'not an id', notRead: 'not read', notGiven: 'not given',
     denyNo: 'atlas-slack: declined on the card — nothing was sent',
     denyDismissed: 'atlas-slack: the approval dialog was closed (Esc) — nothing was sent; ask the person what to do next',
+    denyRefused: 'atlas-slack: Claude Code refused to show the approval card ({why}) — nothing was sent. Do not repeat the same call unchanged: tell the person this reason.',
+    denyNoTool: 'atlas-slack: Claude Code says this session has no question tool (AskUserQuestion), so no approval card can be shown — nothing was sent. This happens in a background session and in a run without a terminal. Tell the person so: the send works from a session in a terminal tab.',
+    denyNoAnswer: 'atlas-slack: the approval card got no answer ({why}) — nothing was sent; ask the person what to do next',
+    denyFixed: 'atlas-slack: the shortest card the module can build is {n} characters against the Claude Code limit of {cap}: the head, the text or its «shown X of Y» line, the line that says the card is shortened (where it has lines to shorten), the door lines and the question. So there is no card — nothing was sent. Do not shorten the message text or the blocks: in that number the text is already down to its «shown X of Y» line, and the blocks are not in it. If your own declared checks (provenance.checks) are long, shorten them and call the send again. If anything else is long (the intention: line of the ledger file, a recipient or a file name, a new topic, description or name, the people of the call, a quoted message), tell the person and change nothing.',
+    denyRows: 'atlas-slack: the module would have to print {parts} above the card — {n} rows in all, against a limit of {max} — so there is no card and nothing was sent. Tell the person and do what the person chooses.',
+    partText: 'the message text', partParam: 'the value of the param {key}', partCard: 'the whole card', partRows: '{what} ({n} rows)',
+    denyPrint: 'atlas-slack: the full text could not be printed above the card, so there is no card — nothing was sent; ask the person what to do next',
+    quote: '"{why}"', noReason: 'Claude Code named no reason',
     denyEdit: 'atlas-slack: edit from the person — «{t}». Nothing was sent: rework the message with this edit and call the send again (a new card).',
   },
 }
@@ -207,7 +272,97 @@ function fmt(s: string, vars: Record<string, string | number>): string {
   return s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''))
 }
 
+/** A param that the compact card cut at `PARAM_CAP`: its key, its whole value as the card's line writes it, and
+ *  how many characters of that value the card shows. */
+export type CutParam = { key: string; value: string; shown: number }
+
+/** A card as the module asks it, and what it cuts.
+ *  - `card`: the question; `''` where `over` is set. `lang`: the card's language.
+ *  - `text`, `shown`: the message text, and how many of its characters the card shows.
+ *  - `full`: the card with nothing cut (the text and every param whole), only where the last guard shortened it.
+ *  - `params`: the params that the compact card cut, only where some were cut.
+ *  - `over`: set where even the shortest card the module can build runs over `ASK_CAP`; its value is that card's
+ *    length. That card is the head, the text or its «shown X of Y» line, the note that the card is shortened
+ *    (where it has lines to shorten), the door lines and the question. Then there is no card: the module denies
+ *    the call. */
+export type CardPlan = { card: string; lang: Lang; text: string; shown: number; full?: string; params?: CutParam[]; over?: number }
+
+/** The plan of a card from its parts: the head (down to the text's label), the message text (or the words for no
+ *  text), the lines that the last guard may shorten (blocks, the thread line, params), and the door lines with the
+ *  question. `fullMiddle` is the middle with nothing cut, for `full`. */
+function planParts(head: string[], text: string, noText: string, middle: string[], door: string[], lang: Lang,
+  fullMiddle: string[] = middle): CardPlan {
+  const t = L[lang]
+  const fitted = text.length > 0
+    ? fitText(text, ASK_CAP - joinedLength(head) - joinedLength([...middle, ...door]) - 2, t)
+    : { body: noText, shown: 0 }
+  // the shown text and its «shown X of Y» line belong to the top: the last guard never cuts them
+  const top = [...head, ...(fitted.body ? [fitted.body] : [])]
+  const fit = fitQuestion(top, middle, door, t)
+  if (fit.over !== undefined) return { card: '', lang, text, shown: fitted.shown, over: fit.over }
+  if (!fit.cut) return { card: fit.card, lang, text, shown: fitted.shown }
+  const whole = text.length > 0 ? text : noText
+  return { card: fit.card, lang, text, shown: fitted.shown, full: [...head, ...(whole ? [whole] : []), ...fullMiddle, ...door].join('\n') }
+}
+
+/** The joined length of some card lines (`[]` is 0). */
+function joinedLength(lines: readonly string[]): number {
+  return lines.length ? lines.join('\n').length : 0
+}
+
+/** The first `n` characters of `s`, never ending on the first half of a surrogate pair. */
+function headOf(s: string, n: number): string {
+  const head = s.slice(0, Math.max(0, n))
+  const last = head.charCodeAt(head.length - 1)
+  return last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head
+}
+
+/** The message text as a card shows it in `room` characters. The text stays whole when it fits `room` and
+ *  `TEXT_CAP`. Otherwise the card shows the text's head and, under it, a line that says how many of the text's
+ *  characters it shows («показано X из Y знаков»). `room` may be less than that line, or below zero: then the
+ *  card shows the line alone. The last guard (`fitQuestion`) never cuts the text part: it shortens the lines
+ *  after it, or there is no card. */
+export function fitText(text: string, room: number, t: Record<string, string>): { body: string; shown: number } {
+  if (text.length <= Math.min(TEXT_CAP, room)) return { body: text, shown: text.length }
+  const line = (x: number) => '… ' + fmt(t.shownOf!, { x, y: text.length })
+  // the line with X = Y is the longest the line can be: X never exceeds Y
+  const head = headOf(text, Math.min(TEXT_CAP, room - line(text.length).length - 1)).trimEnd()
+  return { body: head ? `${head}\n${line(head.length)}` : line(0), shown: head.length }
+}
+
+/** The last guard on a card's length. A card can run over `ASK_CAP` with its text cut to its «shown» line alone:
+ *  long blocks, a long thread line, long params. Then the card keeps `top` (the head, the shown text and its
+ *  «shown X of Y» line) and `bottom` (the door lines and the question) whole. Of `middle` it keeps the lines in
+ *  order while they fit, then the head of the first line that does not fit. One line after them says how many
+ *  characters it left out. Where even the shortest card (`top`, that line with the whole middle left out,
+ *  `bottom`; with no middle: `top` and `bottom`) runs over `ASK_CAP`, there is no card: `over` is its length. */
+export function fitQuestion(top: readonly string[], middle: readonly string[], bottom: readonly string[], t: Record<string, string>):
+  { card: string; cut: boolean; over?: undefined } | { card?: undefined; cut?: undefined; over: number } {
+  const whole = [...top, ...middle, ...bottom].join('\n')
+  if (whole.length <= ASK_CAP) return { card: whole, cut: false }
+  if (middle.length === 0) return { over: whole.length }
+  const note = (n: number) => '… ' + fmt(t.cardCut!, { n })
+  // The shortest card the module can build: every middle line left out, and the note that says so. Its note is
+  // the longest a note of this card can be (the count of characters left out never exceeds the whole middle).
+  const shortest = joinedLength([...top, note(middle.join('\n').length), ...bottom])
+  if (shortest > ASK_CAP) return { over: shortest }
+  let room = ASK_CAP - shortest
+  const kept: string[] = []
+  for (const l of middle) {
+    if (l.length + 1 <= room) { kept.push(l); room -= l.length + 1; continue }
+    const part = headOf(l, room - 1)
+    if (part.length > 0) kept.push(part)
+    break
+  }
+  const left = middle.join('\n').length - kept.join('\n').length
+  return { card: [...top, ...kept, note(left), ...bottom].join('\n'), cut: true }
+}
+
 export function buildCard(input: SlackInput, reason: string | undefined): string {
+  return planCard(input, reason).card
+}
+
+export function planCard(input: SlackInput, reason: string | undefined): CardPlan {
   const lines = gateLines(reason)
   const first = lines[0] ?? ''
   const m = SENTENCE.exec(first)
@@ -237,14 +392,9 @@ export function buildCard(input: SlackInput, reason: string | undefined): string
   const upload = method === 'files.uploadV2'
   const rawText = upload ? input.params?.initial_comment : input.params?.text
   const text = typeof rawText === 'string' ? rawText : ''
-  const shown = text.length > TEXT_CAP
-    ? text.slice(0, TEXT_CAP).trimEnd() + '\n… ' + fmt(t.more!, { n: text.length - TEXT_CAP })
-    : text
   const blocks = Array.isArray(input.params?.blocks) ? input.params!.blocks! : []
-  const body = [
-    shown.length > 0 ? shown : upload ? t.noComment! : blocks.length ? '' : fmt(t.noText!, { n: 0 }),
-    ...(blocks.length ? [fmt(t.blocks!, { n: blocks.length }), ...blocksText(blocks, t)] : []),
-  ].filter(l => l.length > 0).join('\n')
+  const blockLines = blocks.length ? [fmt(t.blocks!, { n: blocks.length }), ...blocksText(blocks, t)] : []
+  const noText = upload ? t.noComment! : blocks.length ? '' : fmt(t.noText!, { n: 0 })
   const fileLine = upload ? fileText(input.params ?? {}, targetRaw, m?.[0] ?? first) : null
 
   const checks = input.provenance?.checks ?? {}
@@ -296,22 +446,29 @@ export function buildCard(input: SlackInput, reason: string | undefined): string
   const missing = expected.filter(k => !declared.some(([d]) => d === k)).map(label)
 
   const edit = method === 'chat.update'
-  return [
+  // The card in four parts: the head down to the text's label, the text, the lines the last guard may shorten,
+  // and the door lines with the question. The text gets the room that the other three leave of the limit.
+  const head = [
     `${t.to}${target} · ${format} · ${when}`,
     `${t.from}${sender} ${asBot ? t.botVoice : fmt(t.personVoice!, { bot: botName })}`,
     ...(intention ? [`${t.intention}${intention}`] : []),
     ...(fileLine ? [`${t.file}${fileLine}`] : []),
     '',
     ...(edit ? [t.was!, was === undefined ? `${BAD} ${t.wasUnread}` : was.startsWith('⚠') ? `${BAD} ${was.replace(/^⚠\s*/, '')}` : was, '', t.becomes!] : [t.text!]),
-    body,
-    ...(input.params?.thread_ts && !edit ? [fmt(t.inThread!, { ts: input.params.thread_ts })] : []),
+  ]
+  const doorLines = [
     '',
     `${t.door}${door}`,
     `${t.declared}${done.length ? done.join(' · ') : t.nothing}`,
     ...(missing.length ? [`${t.missing}${BAD} ${missing.join(' · ')}`] : []),
     '',
     t.ask!,
-  ].join('\n')
+  ]
+  const middle = [
+    ...blockLines,
+    ...(input.params?.thread_ts && !edit ? [fmt(t.inThread!, { ts: input.params.thread_ts })] : []),
+  ]
+  return planParts(head, text, noText, middle, doorLines, lang)
 }
 
 type AnyParams = Record<string, unknown>
@@ -511,6 +668,10 @@ function whenText(postAt: unknown, lang: Lang): string | null {
  *  the call or from the facts is printed on one line, or indented under its label: only the card's own
  *  lines start with a label. The text block is the one exception: it is the message, as on the core card. */
 export function buildTransitionalCard(method: string, params: AnyParams, asBot: boolean, reason: string | undefined, langHint?: Lang): string {
+  return planTransitionalCard(method, params, asBot, reason, langHint).card
+}
+
+export function planTransitionalCard(method: string, params: AnyParams, asBot: boolean, reason: string | undefined, langHint?: Lang): CardPlan {
   const lines = gateLines(reason).filter(l => !FACTS_RE.test(l))
   const facts = reasonFacts(reason)
   const lang: Lang = langHint ?? 'en'
@@ -598,16 +759,17 @@ export function buildTransitionalCard(method: string, params: AnyParams, asBot: 
   if (when) used.add(method === 'reminders.add' ? 'time' : 'post_at')
   const text = typeof params.text === 'string' ? params.text : typeof params.initial_comment === 'string' ? params.initial_comment : ''
   if (text) used.add(typeof params.text === 'string' ? 'text' : 'initial_comment')
-  const shown = text.length > TEXT_CAP ? text.slice(0, TEXT_CAP).trimEnd() + '\n… ' + fmt(t.more!, { n: text.length - TEXT_CAP }) : text
 
-  const rest = Object.entries(params)
-    .filter(([k, v]) => !used.has(k) && v !== undefined && v !== null && v !== '')
-    .map(([k, v]) => `  ${oneLine(k)}: ${paramText(k, v, name, t)}`)
+  const restParams = Object.entries(params).filter(([k, v]) => !used.has(k) && v !== undefined && v !== null && v !== '')
+  const cutParams: CutParam[] = []
+  const rest = restParams.map(([k, v]) => `  ${oneLine(k)}: ${paramText(k, v, name, t, PARAM_CAP, cutParams)}`)
+  const restWhole = restParams.map(([k, v]) => `  ${oneLine(k)}: ${paramText(k, v, name, t, Number.POSITIVE_INFINITY)}`)
   const noteKey = own(NOTE_KEY, method)
   const note = noteKey ? t[noteKey]! : null
   // the gate's own sentence stays only where it says more than the action line does (a gate error, a hint)
   const gate = (lines[0] ?? '').replace(/\s*\((transitional|переходн)[^)]*\)\s*$/, '')
-  return [
+  // As on the core card: the text gets the room that the lines above and below it leave of the question's limit.
+  const head = [
     `${t.action}${what} · ${asBot ? t.byBot : t.byYou}`,
     ...(place.length ? [`${t.where}${place.join(' · ')}`] : []),
     ...(quote ? [`${indent}${quote}`] : []),
@@ -615,29 +777,145 @@ export function buildTransitionalCard(method: string, params: AnyParams, asBot: 
     ...(note ? [`${indent}${note}`] : []),
     ...change,
     ...(when ? [`${t.when}${when}`] : []),
-    ...(shown ? ['', t.text!, shown] : []),
-    ...(rest.length ? ['', t.paramsHead!, ...rest] : []),
-    ...(gate && !key && gate !== fmt(t.mOther!, { method }) ? ['', gate] : []),
-    '',
-    `${t.door!.trimEnd().padEnd(t.where!.length)}${t.transitional}`,
-    '',
-    t.doAsk!,
-  ].join('\n')
+    ...(text ? ['', t.text!] : []),
+  ]
+  const doorLines = ['', `${t.door!.trimEnd().padEnd(t.where!.length)}${t.transitional}`, '', t.doAsk!]
+  const gateLine = gate && !key && gate !== fmt(t.mOther!, { method }) ? ['', gate] : []
+  const middle = [...(rest.length ? ['', t.paramsHead!, ...rest] : []), ...gateLine]
+  const fullMiddle = [...(restWhole.length ? ['', t.paramsHead!, ...restWhole] : []), ...gateLine]
+  const planned = planParts(head, text, '', middle, doorLines, lang, fullMiddle)
+  return cutParams.length ? { ...planned, params: cutParams } : planned
 }
 
-/** One param the card has no line for: ids by name, anything else on one line; a cut says how much it left out. */
-function paramText(key: string, v: unknown, name: (id: string) => string, t: Record<string, string>): string {
+/** One param the card has no line for: ids by name, anything else on one line, at most `cap` characters. A cut
+ *  says how much it left out, and the cut param goes into `cut`, so that the module prints its whole value above
+ *  the card. */
+function paramText(key: string, v: unknown, name: (id: string) => string, t: Record<string, string>, cap: number,
+  cut?: CutParam[]): string {
   if (ID_KEYS.includes(key)) {
     const ids = idList(v)
     if (ids.length) return ids.map(name).join(', ')
   }
   const flat = oneLine(typeof v === 'string' ? v : JSON.stringify(v) ?? String(v))
-  return flat.length > PARAM_CAP ? flat.slice(0, PARAM_CAP).trimEnd() + '… ' + fmt(t.more!, { n: flat.length - PARAM_CAP }) : flat
+  if (flat.length <= cap) return flat
+  const head = headOf(flat, cap).trimEnd()
+  cut?.push({ key: oneLine(key), value: flat, shown: head.length })
+  return head + '… ' + fmt(t.more!, { n: flat.length - head.length })
 }
 
 /** The language of a built card (its last line is the question). */
 export function cardLang(card: string): Lang {
   return card.endsWith(L.ru.ask!) || card.endsWith(L.ru.doAsk!) ? 'ru' : 'en'
+}
+
+/** The lines that the module prints into the transcript above a card that does not show its text whole: a head
+ *  line, then the text, one `$.ui.log` call for each of its lines. The terminal of 2.1.358 does not break a
+ *  `$.ui.log` text at a line break: it draws one glyph (U+FFFD) in its place and keeps one row (lab, 2026-12-28).
+ *  So each line of the text is a call of its own. A line longer than `LOG_PART` goes out in parts of `LOG_PART`.
+ *  Control characters become spaces, so the text cannot move the terminal's cursor. The engine draws each call
+ *  under the plugin's name («∷ atlas-slack: …»), so the head line does not name the plugin again. */
+export function fullTextLog(text: string, shown: number, lang: Lang): string[] {
+  return [fmt(L[lang].fullHead!, { y: text.length, x: shown }), ...logLines(text)]
+}
+
+/** The lines printed above a card that the last guard shortened: a head line, then the whole card (its text and
+ *  every param whole), one call for each of its lines, as `fullTextLog` prints a text. The card's note («the full
+ *  card is in the transcript above») points here. */
+export function fullCardLog(full: string, lang: Lang): string[] {
+  return [fmt(L[lang].fullCardHead!, { y: full.length, cap: ASK_CAP }), ...logLines(full)]
+}
+
+/** The lines printed above a compact card for one param that it cut at `PARAM_CAP`: a head line with the key, then
+ *  the whole value as the card's line writes it. The card's «… N more chars — full text in the transcript above»
+ *  points here. */
+export function fullParamLog(p: CutParam, lang: Lang): string[] {
+  return [fmt(L[lang].fullParamHead!, { key: p.key, y: p.value.length, x: p.shown }), ...logLines(p.value)]
+}
+
+/** Every row that the module prints above a card that leaves something out. Where the last guard shortened the
+ *  card: the whole card. Otherwise: the whole text where the card cut it, then the whole value of each param it
+ *  cut. `[]` where the card shows everything. */
+export function printRows(plan: CardPlan): string[] {
+  return printParts(plan).flatMap(p => p.rows)
+}
+
+/** The same print in its parts, each named for the deny reason of a print that is too long: the whole card, or the
+ *  message text and each cut param. */
+export function printParts(plan: CardPlan): { what: string; rows: string[] }[] {
+  const t = L[plan.lang]
+  if (plan.full !== undefined) return [{ what: t.partCard!, rows: fullCardLog(plan.full, plan.lang) }]
+  return [
+    ...(plan.shown < plan.text.length ? [{ what: t.partText!, rows: fullTextLog(plan.text, plan.shown, plan.lang) }] : []),
+    ...(plan.params ?? []).map(p => ({ what: fmt(t.partParam!, { key: p.key }), rows: fullParamLog(p, plan.lang) })),
+  ]
+}
+
+const REPLACEMENT = String.fromCharCode(0xfffd)
+
+/** `s` with each unpaired half of a surrogate pair replaced by U+FFFD. */
+function wellFormed(s: string): string {
+  let out = ''
+  let from = 0
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c < 0xd800 || c > 0xdfff) continue
+    if (c <= 0xdbff) {
+      const d = s.charCodeAt(i + 1)
+      if (d >= 0xdc00 && d <= 0xdfff) { i++; continue }
+    }
+    out += s.slice(from, i) + REPLACEMENT
+    from = i + 1
+  }
+  return from === 0 ? s : out + s.slice(from)
+}
+
+/** The rows of a printed text: one for each line, a line longer than `LOG_PART` in parts. Every part holds at least
+ *  one character, so the loop always ends; no part ends on the first half of a surrogate pair. */
+function logLines(text: string): string[] {
+  const out: string[] = []
+  const clean = wellFormed(text).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ' ')
+  for (const line of clean.split('\n')) {
+    let rest = line
+    do {
+      let part = headOf(rest, LOG_PART)
+      if (part.length === 0) part = rest.slice(0, (rest.codePointAt(0) ?? 0) > 0xffff ? 2 : 1)
+      out.push(part)
+      rest = rest.slice(part.length)
+    } while (rest.length > 0)
+  }
+  return out
+}
+
+/** Why `$.ui.ask` gave no answer, read from the start of the engine's reason (each seen in the lab, 2026-12-28):
+ *  `refused` — the engine refused the question (`InputValidationError`) and showed nothing; `no-tool` — the engine
+ *  says the session has no `AskUserQuestion` tool; `dismissed` — the person closed the dialog (Esc); `other` — any
+ *  other reason: the module does not know the cause. The class reads only the start of the reason, so a reason that
+ *  echoes a card's text cannot change it. */
+export type AskFailure = 'refused' | 'no-tool' | 'dismissed' | 'other'
+
+export function askFailure(err: unknown): { kind: AskFailure; why: string } {
+  let message = ''
+  try { message = err instanceof Error ? err.message : String(err ?? '') } catch { /* a value with no text of its own */ }
+  // the engine's reason on one line: no `<tool_use_error>` tags, no plugin name before `$.`, no `$.ui.ask: no answer (…)`
+  let reason = oneLine(message.replace(/<\/?tool_use_error>/g, '')).replace(/^[\w.-]+: (?=\$\.)/, '')
+  const wrapped = /^\$\.ui\.ask: no answer \((.*)$/.exec(reason)
+  if (wrapped) reason = wrapped[1]!.replace(/\)$/, '')
+  const kind: AskFailure = /^InputValidationError\b/.test(reason) ? 'refused'
+    : /^(?:\$\.tool\.call: )?no tool named "AskUserQuestion"/.test(reason) ? 'no-tool'
+    : /^(?:The user doesn't want to proceed|the dialog was dismissed)/.test(reason) ? 'dismissed'
+    : 'other'
+  const why = reason.replace(/^InputValidationError(?::|$)/, '').trim()
+  return { kind, why: why.length > 200 ? headOf(why, 199).trimEnd() + '…' : why }
+}
+
+/** The deny reason for a card that got no answer: each cause in its own words, «nothing was sent» in each. An empty
+ *  reason of the engine is said as such, not quoted. */
+export function askFailureReason(kind: AskFailure, why: string, t: Record<string, string>): string {
+  const quoted = why ? fmt(t.quote!, { why }) : t.noReason!
+  return kind === 'refused' ? fmt(t.denyRefused!, { why: quoted })
+    : kind === 'no-tool' ? t.denyNoTool!
+    : kind === 'dismissed' ? t.denyDismissed!
+    : fmt(t.denyNoAnswer!, { why: quoted })
 }
 
 export const MARK_MODE = '--card-approved'
@@ -665,11 +943,38 @@ export const register: Register = on => {
     const core = CORE_METHODS.has(method)
     // A transitional reason has no sentence in the profile's language; its language comes from the gate's `lang:` line
     // (a non-default profile language), else from the core prompt we saw last, else en (the profile default).
-    const card = core
-      ? buildCard(input, verdict.reason)
-      : buildTransitionalCard(method, (input.params ?? {}) as AnyParams, Boolean(input.as_bot), verdict.reason, reasonLang(verdict.reason) ?? lastLang)
-    const t = L[cardLang(card)]
-    if (core) lastLang = cardLang(card)
+    const plan = core
+      ? planCard(input, verdict.reason)
+      : planTransitionalCard(method, (input.params ?? {}) as AnyParams, Boolean(input.as_bot), verdict.reason, reasonLang(verdict.reason) ?? lastLang)
+    const card = plan.card
+    const lang = plan.lang
+    const t = L[lang]
+    if (core) lastLang = lang
+    const debug = (line: string) => { try { $.ui.log(line, { to: 'debug' }) } catch { /* a log is a courtesy */ } }
+    // A card that is shown carries its head, its door lines and its question whole, and claims nothing the module did
+    // not do. Where the module cannot keep that, it shows no card and names the cause.
+    if (plan.over !== undefined) {
+      debug(`atlas-slack: approval card not shown (shortest card ${plan.over} > ${ASK_CAP})`)
+      return { decision: 'deny', reason: fmt(t.denyFixed!, { n: plan.over, cap: ASK_CAP }) }
+    }
+    // What the card cuts (the text, the params, or the card) goes into the transcript first: the card says it is there.
+    const parts = printParts(plan)
+    const rows = parts.flatMap(p => p.rows)
+    if (rows.length > MAX_PRINT_ROWS) {
+      debug(`atlas-slack: approval card not shown (print ${rows.length} rows > ${MAX_PRINT_ROWS})`)
+      // what is too long, by name; the person chooses what to do (an edit cannot be split, a part is a new send)
+      const named = parts.map(p => fmt(t.partRows!, { what: p.what, n: p.rows.length })).join(', ')
+      return { decision: 'deny', reason: fmt(t.denyRows!, { parts: named, n: rows.length, max: MAX_PRINT_ROWS }) }
+    }
+    for (let i = 0; i < rows.length; i++) {
+      try {
+        $.ui.log(rows[i]!)
+      } catch (err) {
+        // the card would point to a text that is not there: no card
+        debug(`atlas-slack: approval card not shown (print failed at row ${i + 1} of ${rows.length}) — ${askFailure(err).why}`)
+        return { decision: 'deny', reason: t.denyPrint! }
+      }
+    }
     try {
       await $.ui.notify(card.split('\n')[0] ?? 'Slack send', { title: t.notify! })
     } catch {
@@ -679,11 +984,11 @@ export const register: Register = on => {
     try {
       answer = await $.ui.ask(card, { options: [core ? t.yes! : t.do!, t.no!], header: HEADER })
     } catch (err) {
-      // Esc / a closed dialog: the engine's own error text is long and machine-shaped (MC session
-      // finding 2026-10-31); the model only needs to know that nothing was sent.
-      const why = err instanceof Error ? err.message : String(err)
-      try { $.ui.log(`atlas-slack: approval dialog dismissed — ${why.slice(0, 200)}`, { to: 'debug' }) } catch { /* a log is a courtesy */ }
-      return { decision: 'deny', reason: t.denyDismissed! }
+      // The engine's error text is long and machine-shaped (MC session finding 2026-10-31), and one text of
+      // the module once named four causes (2026-12-28). The reason names the cause the engine's words show.
+      const { kind, why } = askFailure(err)
+      debug(`atlas-slack: approval card got no answer (${kind}) — ${why}`)
+      return { decision: 'deny', reason: askFailureReason(kind, why, t) }
     }
     if (answer === (core ? t.yes : t.do)) {
       // a core send and a transitional write alike: the mark is for the decision the gate put into the call

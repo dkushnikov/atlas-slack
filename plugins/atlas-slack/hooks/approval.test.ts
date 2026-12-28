@@ -1,6 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 
-import { BAD, MARK_MODE, OK, TEXT_CAP, WARN, buildCard, buildTransitionalCard, cardLang, reasonFacts, reasonLang } from './approval'
+import {
+  ASK_CAP, BAD, LOG_PART, MARK_MODE, MAX_PRINT_ROWS, OK, TEXT_CAP, WARN, askFailure, buildCard, buildTransitionalCard, cardLang,
+  fitText, fullCardLog, fullTextLog, planCard, planTransitionalCard, printRows, reasonFacts, reasonLang, register,
+} from './approval'
 
 const SLACK_API = 'mcp__plugin_atlas-slack_atlas-slack__slack_api'
 const PREFIX = "Hook 'PreToolUse:mcp__plugin_atlas-slack_atlas-slack__slack_api' blocked this action: "
@@ -50,8 +53,12 @@ test('bot voice, thread + channel, declared cicero, long text capped', async () 
   expect(card).toContain('📜 политика ✅')
   expect(card).toContain('Контекст проверил:  Cicero (голос и контекст) — ledger 2026-10-31--x — аудит пройден')
   expect(card).toContain('Не проверено:       🔴 адресат и регистр · раскрытие участия ассистента')
-  expect(card).toContain('… ещё 50 симв.')
-  expect(card).not.toContain('y'.repeat(TEXT_CAP + 1))
+  // the question limit cuts the text before TEXT_CAP does: the card says how much of it it shows
+  const shown = Number(/\n… показано (\d+) из 2050 знаков — полный текст в транскрипте выше\n/.exec(card)?.[1])
+  expect(shown).toBeGreaterThan(0)
+  expect(card).toContain('Текст:\n' + 'y'.repeat(shown) + '\n… показано')
+  expect(card).not.toContain('y'.repeat(shown + 1))
+  expect(card.length).toBeLessThanOrEqual(ASK_CAP)
 })
 
 test('an unresolved recipient id is flagged, not shown as verified', async () => {
@@ -83,7 +90,11 @@ test('a core send that nobody can approve is denied, never allowed', async ($, o
   const v = await $.tool.check({ tool: SLACK_API, input: SEND })
   expect(v.decision).toBe('deny')
   expect(v.reason ?? '').toMatch(/ничего не отправлено|nothing was sent/)
-  expect((v.reason ?? '').length).toBeLessThan(160)            // no engine error text leaks into the reason
+  // the kit has no question tool to answer: a cause the module does not know, quoted on one short line, no «Esc»
+  expect(v.reason ?? '').toContain('карточка одобрения не получила ответа')
+  expect(v.reason ?? '').not.toContain('Esc')
+  expect(v.reason ?? '').not.toContain('\n')
+  expect((v.reason ?? '').length).toBeLessThan(400)
 })
 
 
@@ -491,7 +502,7 @@ test('blocks are rendered on the card; the bot name and the sender come from the
   )
   expect(card).toContain('From:    Anna (your voice, marked 💙 Helper)')
   expect(card).toContain('🎙 voice ✅ Anna + 💙')
-  expect(card).toContain('Text:\nfallback text\nBlocks (5):\n# Weekly\nfirst *section*\n• a\n• b\n———\n[actions block — not rendered on the card; full payload in the tool call above]\nsmall print')
+  expect(card).toContain('Text:\nfallback text\nBlocks (5):\n# Weekly\nfirst *section*\n• a\n• b\n———\n[actions block — not rendered on the card]\nsmall print')
   expect(card).not.toContain('Atlas')
   const only = buildCard(
     { method: 'chat.postMessage', as_bot: true, params: { channel: 'C1', blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'just blocks' } }] } },
@@ -743,3 +754,610 @@ test('a mark that reorders or hides text does not reach the card', async () => {
     .toContain('  status: x' + zwj + 'y')
 })
 
+
+// ------------------------- the card fits the engine's question limit (Claude Code 2.1.358 refuses 2,001; 2026-12-28)
+
+/** A filler text of exactly `n` characters: lines under 100 characters, a blank line after every third. */
+const filler = (n: number): string => {
+  const line = 'Коллеги, переносим выпуск на четверг: пройдите список задач и отметьте каждый пункт.'
+  let s = ''
+  for (let i = 0; s.length < n; i++) s += line + (i % 3 === 2 ? '\n\n' : '\n')
+  return s.slice(0, n)
+}
+/** A gate prompt of a core send as a profile with a ledger writes it: sentence, the text's head, checks, ledger,
+ *  intention, the technical line. */
+const longReason = (n: number, lang: 'ru' | 'en' = 'ru'): string => PREFIX + (lang === 'ru'
+  ? `Аня → #team-platform: сообщение ниже (${n} симв.). Твоим голосом, с пометкой 💙 Atlas. Отправить?\n`
+  : `Anna → #team-platform: message below (${n} chars). In your voice, marked 💙 Atlas. Send?\n`) +
+  filler(400) + `… (${n})\n` +
+  'checks: cicero=ledger 2026-12-28--team-platform--release, disclosure=n/a, recipient=#team-platform — engineers\n' +
+  'ledger: ✅ аудит Cicero 2026-12-28 · 2026-12-28--team-platform--release.md\n' +
+  'intention: сообщить команде о переносе выпуска и попросить отметить каждый пункт списка задач\n' +
+  'class A · policy team-3 · comm 20261228-c0de · op 5e7d1a2b'
+const longSend = (text: string) => ({
+  method: 'chat.postMessage', as_bot: false, params: { channel: 'C0PLATFORM', text },
+  provenance: {
+    comm_id: '20261228-c0de',
+    checks: {
+      cicero: 'ledger 2026-12-28--team-platform--release — аудит пройден',
+      recipient: '#team-platform — инженеры платформы, рабочий регистр',
+      disclosure: 'n/a — от своего имени, пометка 💙 стоит',
+    },
+  },
+})
+const SHOWN_RU = /\n… показано (\d+) из (\d+) знаков — полный текст в транскрипте выше\n/
+
+test('a card for a text of 1,662 characters fits the question limit and says how much of the text it shows', async () => {
+  const text = filler(1662)
+  // without the cut this card runs over the limit, as the card of 2,244 characters did
+  expect(buildCard(longSend('x'), longReason(1)).length - 1 + text.length).toBeGreaterThan(ASK_CAP)
+  const plan = planCard(longSend(text), longReason(1662))
+  expect(plan.card.length).toBeLessThanOrEqual(ASK_CAP)
+  expect(plan.card.length).toBeGreaterThan(ASK_CAP - 10)          // the text takes the room the rest leaves
+  const m = SHOWN_RU.exec(plan.card)
+  expect(m?.[2]).toBe('1662')
+  expect(Number(m?.[1])).toBe(plan.shown)
+  expect(plan.shown).toBeLessThan(1662)
+  expect(plan.text).toBe(text)
+  expect(plan.card).toContain('Текст:\n' + text.slice(0, plan.shown) + '\n… показано')
+  // the head, the door lines and the question stay whole
+  const lines = plan.card.split('\n')
+  expect(lines[0]).toBe('Кому:    #team-platform · в чат · сейчас')
+  expect(lines[1]).toBe('От кого: Аня (твоим голосом, пометка 💙 Atlas)')
+  expect(lines[2]).toBe('Намерение: сообщить команде о переносе выпуска и попросить отметить каждый пункт списка задач')
+  expect(plan.card).toContain('Дверь:  👤 адресат ✅ · 🎙 голос ✅ Аня + 💙 · 🔏 привязка ✅ · 📓 журнал ✅ · 📜 политика ✅ · 🎯 Cicero ✅ аудит Cicero 2026-12-28')
+  expect(plan.card).toContain('Контекст проверил:  Cicero (голос и контекст) — ledger 2026-12-28--team-platform--release — аудит пройден · ')
+  expect(plan.card.endsWith('\n\nОтправить?')).toBe(true)
+  expect(plan.card).not.toContain('карточка сокращена')            // the text cut was enough: no last guard
+  expect(plan.full).toBeUndefined()
+  expect(cardLang(plan.card)).toBe('ru')
+})
+
+test('a card of exactly the limit shows its text whole; one character more cuts the text', async () => {
+  const overhead = buildCard(longSend('x'), longReason(1)).length - 1
+  const n = ASK_CAP - overhead
+  const exact = planCard(longSend('z'.repeat(n)), longReason(n))
+  expect(exact.card.length).toBe(ASK_CAP)
+  expect(exact.shown).toBe(n)
+  expect(exact.card).toContain('Текст:\n' + 'z'.repeat(n) + '\n\nДверь:')
+  expect(exact.card).not.toContain('показано')
+  const over = planCard(longSend('z'.repeat(n + 1)), longReason(n + 1))
+  expect(over.card.length).toBeLessThanOrEqual(ASK_CAP)
+  expect(over.shown).toBeLessThan(n + 1)
+  expect(over.card).toContain('z'.repeat(over.shown) + `\n… показано ${over.shown} из ${n + 1} знаков — полный текст в транскрипте выше\n`)
+})
+
+test('an English card says how much it shows in English; an edit cuts the new text, not the prior one', async () => {
+  const en = planCard(longSend(filler(1900)), longReason(1900, 'en'))
+  expect(en.card.length).toBeLessThanOrEqual(ASK_CAP)
+  expect(en.card).toContain(`\n… shown ${en.shown} of 1900 characters — full text in the transcript above\n`)
+  expect(en.card.endsWith('\n\nSend?')).toBe(true)
+  const prior = 'p'.repeat(400)
+  const edit = planCard(
+    { method: 'chat.update', as_bot: true, params: { channel: 'C1', ts: '1793523600.000100', text: filler(1800) } },
+    'Atlas → #team · правка сообщения от 01.11 09:00 GMT: сообщение ниже (1800 симв.). Голос бота, по твоему запросу. Отправить?\n' +
+    filler(400) + '\nбыло: ' + prior + '\nclass B-h · policy p · op 1',
+  )
+  expect(edit.card.length).toBeLessThanOrEqual(ASK_CAP)
+  expect(edit.card).toContain('Было:\n' + prior + '\n\nСтанет:\n' + filler(1800).slice(0, edit.shown) + '\n… показано')
+})
+
+test('TEXT_CAP stays the upper bound of the text where the room is larger', async () => {
+  const t = { shownOf: 'shown {x} of {y}' }
+  const wide = fitText('a'.repeat(TEXT_CAP + 500), Number.POSITIVE_INFINITY, t)
+  expect(wide.shown).toBe(TEXT_CAP)
+  expect(wide.body).toBe('a'.repeat(TEXT_CAP) + `\n… shown ${TEXT_CAP} of ${TEXT_CAP + 500}`)
+  expect(fitText('abc', 3, t)).toEqual({ body: 'abc', shown: 3 })
+  // no room at all: the line alone, and the last guard cuts what is still too long
+  expect(fitText('abc', -50, t)).toEqual({ body: '… shown 0 of 3', shown: 0 })
+  // a cut never leaves the first half of a surrogate pair
+  const emoji = String.fromCodePoint(0x1f600)
+  const cut = fitText('ab' + emoji + 'c'.repeat(40), 2 + 1 + 1 + '… shown 99 of 99'.length, t)
+  expect(cut.body.startsWith('ab\n')).toBe(true)
+  expect(cut.shown).toBe(2)
+})
+
+test('the compact card obeys the limit: its text is cut, and a card of long params gets the last guard', async () => {
+  const text = filler(2500)
+  const remind = planTransitionalCard('reminders.add', { text, time: 'in 5 minutes', user: 'U0BOB' }, false,
+    ask('Slack write: reminders.add', { names: { U0BOB: 'Bob' } }), 'ru')
+  expect(remind.card.length).toBeLessThanOrEqual(ASK_CAP)
+  expect(remind.card.length).toBeGreaterThan(ASK_CAP - 10)
+  expect(remind.card).toContain('Текст:\n' + text.slice(0, remind.shown) + `\n… показано ${remind.shown} из 2500 знаков — полный текст в транскрипте выше\n`)
+  expect(remind.card.split('\n').slice(0, 3)).toEqual(['Действие: ⏰ создать напоминание · от тебя (твой аккаунт)', 'Где:      для Bob', 'Когда:    in 5 minutes'])
+  expect(remind.card.endsWith('\n\n' + DOOR_RU + '\n\nВыполнить?')).toBe(true)
+  // twelve params of 300 characters and more: no text to cut, so the last guard keeps the head and the door lines
+  const params: Record<string, string> = {}
+  for (let i = 0; i < 12; i++) params[`field_${i}`] = String(i).repeat(400)
+  const wide = planTransitionalCard('canvases.create', params, false, 'Slack write: canvases.create' + TAIL, 'en')
+  expect(wide.card.length).toBeLessThanOrEqual(ASK_CAP)
+  expect(wide.shown).toBe(0)
+  expect(wide.text).toBe('')
+  const lines = wide.card.split('\n')
+  expect(lines[0]).toBe('Action:  Slack write: canvases.create · by you (your account)')
+  expect(lines.slice(-4)).toEqual(['', 'Door:    🟡 transitional path: the server does not check the decision, no operation journal', '', 'Proceed?'])
+  expect(lines[lines.length - 5]).toMatch(/^… card shortened to the Claude Code limit: \d+ characters not shown — the full card is in the transcript above$/)
+  expect(wide.card).toContain('Parameters:\n  field_0: ')
+  expect(cardLang(wide.card)).toBe('en')
+  // the card that the guard shortened is kept whole for the print above it: every param on its line
+  expect(wide.full!.split('\n').filter(l => l.startsWith('  field_')).length).toBe(12)
+  for (let i = 0; i < 12; i++) expect(wide.full!).toContain(`\n  field_${i}: ${String(i).repeat(400)}\n`)   // uncut
+  expect(wide.full!).not.toContain('more chars')
+  expect(wide.full!.endsWith('\n\nProceed?')).toBe(true)
+  expect(remind.full).toBeUndefined()
+})
+
+test('the last guard on a core card cuts long blocks and keeps the head, the text part, the door lines and the question', async () => {
+  const blocks = Array.from({ length: 8 }, (_, i) => ({ type: 'section', text: { type: 'mrkdwn', text: `${i} ` + 'b'.repeat(400) } }))
+  const plan = planCard(
+    { method: 'chat.postMessage', as_bot: true, params: { channel: 'C1', text: 'fallback', blocks }, provenance: { comm_id: 'x' } },
+    'Atlas → #team: “fallback”. Голос бота, по твоему запросу. Отправить?\nclass B-h · policy p · comm x · op 1 · blocks 8',
+  )
+  expect(plan.card.length).toBeLessThanOrEqual(ASK_CAP)
+  const lines = plan.card.split('\n')
+  expect(lines[0]).toBe('Кому:    #team · в чат · сейчас')
+  expect(plan.card).toContain('Текст:\n' + '… показано 0 из 8 знаков')   // the blocks are what the recipient reads
+  expect(plan.card).toContain('\nBlocks (8):\n0 bbb')
+  expect(plan.card).toMatch(/\n… карточка сокращена до предела Claude Code: не показано \d+ знаков — полная карточка в транскрипте выше\n\nДверь:  👤 адресат ✅/)
+  expect(plan.card.endsWith('\n\nОтправить?')).toBe(true)
+  // the whole card, for the print above the card: the text and every block
+  expect(plan.full!).toContain('Текст:\nfallback\nBlocks (8):\n0 ' + 'b'.repeat(400) + '\n1 ')
+  expect(plan.full!).toContain('\n7 ' + 'b'.repeat(400) + '\n\nДверь:')
+  // the «shown» line stays whole on the card: the guard cut the blocks, not the text part
+  expect(plan.card).toContain('Текст:\n… показано 0 из 8 знаков — полный текст в транскрипте выше\nBlocks (8):')
+})
+
+test('a card that the last guard shortened prints whole into the transcript first', async ($, on) => {
+  const blocks = Array.from({ length: 8 }, (_, i) => ({ type: 'section', text: { type: 'mrkdwn', text: `${i} ` + 'b'.repeat(400) } }))
+  const input = { method: 'chat.postMessage', as_bot: true, params: { channel: 'C1', text: 'fallback', blocks }, provenance: { comm_id: 'x' } }
+  const reason = 'Atlas → #team: “fallback”. Голос бота, по твоему запросу. Отправить?\nclass B-h · policy p · comm x · op 1 · blocks 8'
+  const full = planCard(input, reason).full!
+  expect(fullCardLog(full, 'ru')[0]).toBe(`полная карточка, ${full.length} знаков; Claude Code показывает не больше 2000, карточка ниже сокращена`)
+  expect(fullCardLog('a\nb', 'en')).toEqual(['the full card, 3 characters; Claude Code shows at most 2000, so the card below is shortened', 'a', 'b'])
+  const events: string[] = []
+  const printed: string[] = []
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason }))
+  on('ui.log', (_, e) => { const l = e as Logged; if (l.to === 'transcript') { printed.push(l.text); events.push('log') } return { value: undefined } })
+  on('ui.notify', () => { events.push('notify'); return { value: { isSent: true, channel: 'terminal_bell' } } as never })
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => { events.push('ask'); return answer('Нет')(_, e) })
+  const v = await $.tool.check({ tool: SLACK_API, input })
+  expect(v.decision).toBe('deny')
+  expect(printed[0]).toBe(`полная карточка, ${full.length} знаков; Claude Code показывает не больше 2000, карточка ниже сокращена`)
+  expect(printed.slice(1).join('\n')).toBe(full)
+  expect(events.slice(printed.length)).toEqual(['notify', 'ask'])
+})
+
+test('the full text in the transcript: a head line, then one call for each line of the text', async () => {
+  // the terminal draws a line break inside one `$.ui.log` text as one glyph on one row (lab, 2026-12-28)
+  const text = filler(4500)
+  const out = fullTextLog(text, 1300, 'ru')
+  expect(out[0]).toBe('полный текст сообщения, 4500 знаков; на карточке ниже показано 1300')
+  const parts = out.slice(1)
+  expect(parts.length).toBe(text.split('\n').length)          // a blank line is an empty row of its own
+  for (const p of parts) expect(p).not.toContain('\n')
+  expect(parts.join('\n')).toBe(text)
+  expect(fullTextLog('short', 0, 'en')).toEqual(['the full message text, 5 characters; the card below shows 0', 'short'])
+  // a line longer than LOG_PART goes out in parts of LOG_PART: the terminal draws the first 2,000 of one call
+  const flat = 'w'.repeat(LOG_PART * 2 + 7)
+  const flatParts = fullTextLog('a\n' + flat, 10, 'en').slice(1)
+  expect(flatParts.map(p => p.length)).toEqual([1, LOG_PART, LOG_PART, 7])
+  expect(flatParts.slice(1).join('')).toBe(flat)
+  // a control character cannot reach the terminal from the print; a tab is drawn as spaces
+  const esc = String.fromCharCode(27)
+  expect(fullTextLog('a' + esc + '[2Jb\r\nc\td', 0, 'en').slice(1)).toEqual(['a [2Jb', 'c    d'])
+})
+
+type Logged = { text: string; to: string }
+
+test('a cut card: the full text goes into the transcript first, then the notification, then the card', async ($, on) => {
+  const text = filler(4500)
+  const events: string[] = []
+  const logs: Logged[] = []
+  let seen = ''
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: longReason(4500) }))
+  on('ui.log', (_, e) => { const l = e as Logged; logs.push(l); events.push('log:' + l.to); return { value: undefined } })
+  on('ui.notify', () => { events.push('notify'); return { value: { isSent: true, channel: 'terminal_bell' } } as never })
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    events.push('ask')
+    seen = (e as { questions: { question: string }[] }).questions[0]!.question
+    return answer('Отправить')(_, e)
+  })
+  const v = await $.tool.check({ tool: SLACK_API, input: longSend(text) })
+  expect(v.decision).toBe('allow')
+  expect(seen.length).toBeLessThanOrEqual(ASK_CAP)
+  const m = SHOWN_RU.exec(seen)
+  expect(m?.[2]).toBe('4500')
+  const printed = logs.filter(l => l.to === 'transcript').map(l => l.text)
+  expect(printed[0]).toBe(`полный текст сообщения, 4500 знаков; на карточке ниже показано ${m?.[1]}`)
+  expect(printed.slice(1).join('\n')).toBe(text)
+  expect(events.slice(0, printed.length).every(x => x === 'log:transcript')).toBe(true)
+  expect(events.slice(printed.length)).toEqual(['notify', 'ask'])
+})
+
+test('a card that shows its text whole prints nothing into the transcript', async ($, on) => {
+  const logs: Logged[] = []
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: REASON }))
+  on('ui.log', (_, e) => { logs.push(e as Logged); return { value: undefined } })
+  on('tool.call', { tool: 'AskUserQuestion' }, answer('Отправить'))
+  const v = await $.tool.check({ tool: SLACK_API, input: SEND })
+  expect(v.decision).toBe('allow')
+  expect(logs).toEqual([])
+})
+
+test('a ui.log hook that throws does not reach the module: the engine swallows it, and the card is shown', async ($, on) => {
+  // Under 2.1.358 `$.ui.log` returns even when a hook on `ui.log` throws or denies (probe, 2026-12-28): the module
+  // cannot see such a failure. If a later engine passes the throw on, this case turns red: the module then denies.
+  let seen = ''
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: longReason(1662) }))
+  on('ui.log', () => { throw new Error('log sink down') })
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    seen = (e as { questions: { question: string }[] }).questions[0]!.question
+    return answer('Отправить')(_, e)
+  })
+  const v = await $.tool.check({ tool: SLACK_API, input: longSend(filler(1662)) })
+  expect(v.decision).toBe('allow')
+  expect(seen).toMatch(SHOWN_RU)
+})
+
+/** The card module's `tool.check` hook, driven with a stand-in `$` (the kit's `$.ui.log` never throws). */
+const standIn = (failAt: (row: number) => boolean, askImpl?: (q: string) => Promise<string>) => {
+  let hook: ((...args: unknown[]) => Promise<unknown>) | undefined
+  register(((_: string, __: unknown, fn: typeof hook) => { hook = fn; return { catch: () => undefined } }) as never, {} as never)
+  const s = { asked: [] as string[], printed: [] as string[], debug: [] as string[] }
+  let n = 0
+  const stand = {
+    ui: {
+      log: (text: string, o?: { to?: string }) => {
+        if (o?.to === 'debug') { s.debug.push(text); return }
+        n++
+        if (failAt(n)) throw new Error('log sink down')
+        s.printed.push(text)
+      },
+      notify: async () => ({ isSent: true }),
+      ask: async (q: string) => { s.asked.push(q); return askImpl ? askImpl(q) : 'Отправить' },
+    },
+    process: { run: async () => ({ exitCode: 0, stdout: '' }) },
+    plugin: { root: '/nowhere' },
+  }
+  const run = (input: unknown, reason: string) => hook!(stand, { input }, async () => ({ decision: 'ask', reason }))
+  return { s, run }
+}
+
+test('a print that fails shows no card: the deny says the full text could not be printed (stand-in $)', async () => {
+  const deny = { decision: 'deny', reason: 'atlas-slack: полный текст не удалось напечатать над карточкой, поэтому карточки нет — ничего не отправлено; спроси человека, что делать дальше' }
+  const first = standIn(() => true)
+  expect(await first.run(longSend(filler(1662)), longReason(1662))).toEqual(deny)
+  expect(first.s.asked).toEqual([])
+  expect(first.s.printed).toEqual([])
+  expect(first.s.debug.at(-1)).toMatch(/^atlas-slack: approval card not shown \(print failed at row 1 of \d+\) — log sink down$/)
+  // a later row: the rows before it stay printed, and there is still no card
+  const third = standIn(row => row === 3)
+  expect(await third.run(longSend(filler(1662)), longReason(1662))).toEqual(deny)
+  expect(third.s.asked).toEqual([])
+  expect(third.s.printed.length).toBe(2)
+  expect(third.s.debug.at(-1)).toMatch(/^atlas-slack: approval card not shown \(print failed at row 3 of \d+\)/)
+  // a print that works: the card is asked after it
+  const fine = standIn(() => false)
+  expect(await fine.run(longSend(filler(1662)), longReason(1662))).toEqual({ decision: 'allow', reason: 'atlas-slack: approved on the card' })
+  expect(fine.s.asked.length).toBe(1)
+  expect(fine.s.printed[0]).toMatch(/^полный текст сообщения, 1662 знаков/)
+})
+
+// The four causes of a card with no answer (each seen in the lab, 2026-12-28) get four reasons.
+const REFUSAL = 'A question, label or description (about 2,000 characters at most) or a header (a few words) is too long to show whole, so the user was not shown the question. Shorten it and ask again.'
+const failWith = (text: string) => () => ({ isError: true as const, result: text, text })
+
+test('each cause of a card with no answer gets its own deny reason; none says «Esc» without the engine saying so', async ($, on) => {
+  const debug: string[] = []
+  let cause = ''
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: REASON }))
+  on('ui.log', (_, e) => { const l = e as Logged; if (l.to === 'debug') debug.push(l.text); return { value: undefined } })
+  on('tool.call', { tool: 'AskUserQuestion' }, () => failWith(cause)())
+  const reasonFor = async (text: string): Promise<string> => {
+    cause = text
+    const v = await $.tool.check({ tool: SLACK_API, input: SEND })
+    expect(v.decision).toBe('deny')
+    return v.reason ?? ''
+  }
+  // `$.ui.ask` keeps about the first 120 characters of the tool's error text in what it throws, in the kit and in
+  // the live engine of 2.1.358 alike (lab, 2026-12-28); the askFailure case below pins the stripping of a whole text
+  const refused = await reasonFor('<tool_use_error>InputValidationError: ' + REFUSAL + '</tool_use_error>')
+  expect(refused.startsWith('atlas-slack: Claude Code отказался показать карточку одобрения («A question, label or description (about 2,000 characters at most)')).toBe(true)
+  expect(refused.endsWith('») — ничего не отправлено. Не повторяй тот же вызов без изменений: скажи человеку эту причину.')).toBe(true)
+  expect(refused).not.toMatch(/tool_use_error|InputValidationError|Esc/)
+  expect(debug.at(-1)!.startsWith('atlas-slack: approval card got no answer (refused) — A question, label')).toBe(true)
+  expect(await reasonFor('$.tool.call: no tool named "AskUserQuestion" in this session')).toBe(
+    'atlas-slack: Claude Code ответил, что в этой сессии нет инструмента вопросов (AskUserQuestion), поэтому карточку одобрения показать нельзя — ничего не отправлено. Так бывает в фоновой сессии и в запуске без терминала. Скажи это человеку: отправка работает из сессии во вкладке терминала.')
+  expect(debug.at(-1)).toMatch(/^atlas-slack: approval card got no answer \(no-tool\) — /)
+  expect(await reasonFor("The user doesn't want to proceed with this tool use")).toBe(
+    'atlas-slack: диалог одобрения закрыт (Esc) — ничего не отправлено; спроси человека, что делать дальше')
+  expect(debug.at(-1)).toMatch(/^atlas-slack: approval card got no answer \(dismissed\) — /)
+  expect(await reasonFor('the bridge went away')).toBe(
+    'atlas-slack: карточка одобрения не получила ответа («the bridge went away») — ничего не отправлено; спроси человека, что делать дальше')
+  expect(debug.at(-1)).toBe('atlas-slack: approval card got no answer (other) — the bridge went away')
+  // a long reason over several lines is quoted on one line of at most 200 characters
+  const long = await reasonFor('first line\nsecond line ' + 'w'.repeat(500))
+  expect(long).not.toContain('\n')
+  const quoted = /«(.*)»/.exec(long)?.[1] ?? ''
+  expect(quoted.startsWith('first line second line www')).toBe(true)
+  expect(quoted.length).toBeLessThanOrEqual(200)
+  expect(debug.every(l => !l.includes('dismissed —'))).toBe(true)
+})
+
+test('an English card gets the English reason for a refused card', async ($, on) => {
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: longReason(1, 'en') }))
+  on('ui.log', () => ({ value: undefined }))
+  on('tool.call', { tool: 'AskUserQuestion' }, failWith('<tool_use_error>InputValidationError: ' + REFUSAL + '</tool_use_error>'))
+  const v = await $.tool.check({ tool: SLACK_API, input: longSend('hi') })
+  const reason = v.reason ?? ''
+  expect(reason.startsWith('atlas-slack: Claude Code refused to show the approval card ("A question, label')).toBe(true)
+  expect(reason.endsWith('") — nothing was sent. Do not repeat the same call unchanged: tell the person this reason.')).toBe(true)
+})
+
+test('askFailure reads the engine\'s words in the shapes the engine throws them', async () => {
+  const live = new Error('$.ui.ask: no answer (<tool_use_error>InputValidationError: ' + REFUSAL + '</tool_use_error>)')
+  expect(askFailure(live)).toEqual({ kind: 'refused', why: REFUSAL })
+  // the shape the live engine threw in the lab: the tool's text cut to about 120 characters, inside the wrapper
+  const cutLive = 'atlas-slack: $.ui.ask: no answer (<tool_use_error>InputValidationError: A question, label or description (about 2,000 characters at most) or a header (a f)'
+  expect(askFailure(new Error(cutLive))).toEqual({ kind: 'refused', why: 'A question, label or description (about 2,000 characters at most) or a header (a f' })
+  // a text cut before its closing tag and its closing parenthesis
+  expect(askFailure(new Error('atlas-slack: $.ui.ask: no answer (<tool_use_error>InputValidationError: ' + REFUSAL))).toEqual({ kind: 'refused', why: REFUSAL })
+  expect(askFailure(new Error('$.tool.call: no tool named "AskUserQuestion" in this session')).kind).toBe('no-tool')
+  expect(askFailure(new Error('$.ui.ask: no answer (the dialog was dismissed)'))).toEqual({ kind: 'dismissed', why: 'the dialog was dismissed' })
+  expect(askFailure('plain string')).toEqual({ kind: 'other', why: 'plain string' })
+})
+
+
+// ------------------------------------------------------- round 2: a shown card claims nothing the module did not do
+
+/** True when `s` holds a half of a surrogate pair without its other half. */
+const loneHalf = (s: string): boolean => {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = s.charCodeAt(i + 1)
+      if (d >= 0xdc00 && d <= 0xdfff) { i++; continue }
+      return true
+    }
+    if (c >= 0xdc00 && c <= 0xdfff) return true
+  }
+  return false
+}
+const HI = String.fromCharCode(0xd83d), LO = String.fromCharCode(0xde00), FFFD = String.fromCharCode(0xfffd)
+const EMOJI = String.fromCodePoint(0x1f600)
+
+test('the print always ends, and a lone half of a surrogate pair is printed as U+FFFD', async () => {
+  // a lone first half at the end of a line, alone on a line, at the LOG_PART boundary (the loop stood still here)
+  expect(fullTextLog('abc' + HI + '\nnext', 0, 'en').slice(1)).toEqual(['abc' + FFFD, 'next'])
+  expect(fullTextLog('one\n' + HI + '\ntwo', 0, 'en').slice(1)).toEqual(['one', FFFD, 'two'])
+  expect(fullTextLog('w'.repeat(LOG_PART - 1) + HI + 'tail', 0, 'en').slice(1)).toEqual(['w'.repeat(LOG_PART - 1) + FFFD, 'tail'])
+  expect(fullTextLog('w'.repeat(LOG_PART) + HI, 0, 'en').slice(1)).toEqual(['w'.repeat(LOG_PART), FFFD])
+  // a lone second half
+  expect(fullTextLog('x' + LO + 'y', 0, 'en')[1]).toBe('x' + FFFD + 'y')
+  // an emoji across the LOG_PART boundary stays whole, at the head of the next part
+  expect(fullTextLog('w'.repeat(LOG_PART - 1) + EMOJI + 'z', 0, 'en').slice(1)).toEqual(['w'.repeat(LOG_PART - 1), EMOJI + 'z'])
+  // lone halves only, one to a line
+  const halves = Array.from({ length: 50 }, () => HI).join('\n')
+  expect(fullTextLog(halves, 0, 'en').slice(1)).toEqual(Array.from({ length: 50 }, () => FFFD))
+  for (const row of fullTextLog(halves + EMOJI.repeat(2000), 0, 'en')) expect(loneHalf(row)).toBe(false)
+})
+
+test('the last guard never cuts a surrogate pair in half', async () => {
+  const reason = 'Atlas → #team: “fallback”. Голос бота, по твоему запросу. Отправить?\nclass B-h · policy p · op 1 · blocks 1'
+  for (let pad = 0; pad < 4; pad++) {
+    const blocks = [{ type: 'section', text: { type: 'mrkdwn', text: 'x'.repeat(pad) + EMOJI.repeat(1500) } }]
+    const plan = planCard({ method: 'chat.postMessage', as_bot: true, params: { channel: 'C1', text: 'fallback', blocks } }, reason)
+    expect(plan.full).toBeDefined()
+    expect(plan.card.length).toBeLessThanOrEqual(ASK_CAP)
+    expect(loneHalf(plan.card)).toBe(false)
+    for (const row of printRows(plan)) expect(loneHalf(row)).toBe(false)
+  }
+})
+
+test('a card that cannot be built short enough is not shown: the deny says how long the shortest card is', async ($, on) => {
+  const input = { method: 'chat.postMessage', as_bot: false, params: { channel: 'C1', text: 'hi' }, provenance: { checks: { recipient: 'r'.repeat(3000) } } }
+  const reason = 'Аня → #team: “hi”. Твоим голосом, с пометкой 💙 Atlas. Отправить?\nclass A · policy p · op 1'
+  const padded = planCard(input, reason)
+  expect(padded.card).toBe('')
+  expect(padded.over).toBeGreaterThan(3000)
+  expect(padded.lang).toBe('ru')
+  // the compact card: a new topic of 3,000 characters stands in the head
+  const topic = planTransitionalCard('conversations.setTopic', { channel: 'C0PLAT', topic: 'x'.repeat(3000) }, false,
+    ask('Slack write: conversations.setTopic', { names: { C0PLAT: '#team-platform' } }), 'en')
+  expect(topic.card).toBe('')
+  expect(topic.over).toBeGreaterThan(3000)
+  let asked = 0
+  const debug: string[] = []
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason }))
+  on('ui.log', (_, e) => { const l = e as Logged; if (l.to === 'debug') debug.push(l.text); return { value: undefined } })
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => { asked++; return answer('Отправить')(_, e) })
+  const v = await $.tool.check({ tool: SLACK_API, input })
+  expect(v).toEqual({ decision: 'deny', reason:
+    `atlas-slack: самая короткая карточка, какую может собрать модуль, — ${padded.over} знаков при пределе Claude Code в 2000: шапка, текст или строка «показано X из Y», строка о сокращении карточки (если ей есть что сокращать), строки двери и вопрос. Поэтому карточки нет — ничего не отправлено. Не сокращай текст сообщения или blocks: в этом числе текст уже сведён к строке «показано X из Y», а blocks в него не входят. Если длинные твои собственные заявленные проверки (provenance.checks), сократи их и вызови отправку снова. Если длинное что-то другое (строка intention: в файле ledger, имя адресата или файла, новая тема, описание или название, люди вызова, цитата сообщения), скажи это человеку и ничего не меняй.` })
+  expect(asked).toBe(0)
+  expect(debug).toEqual([`atlas-slack: approval card not shown (shortest card ${padded.over} > 2000)`])
+  const en = standIn(() => false)
+  const enInput = { method: 'chat.postMessage', as_bot: false, params: { channel: 'C1', text: 'hi' }, provenance: { checks: { recipient: 'r'.repeat(3000) } } }
+  const enReason = 'Anna → #team: “hi”. In your voice, marked 💙 Atlas. Send?\nclass A · policy p · op 1'
+  const enOver = planCard(enInput, enReason).over!
+  expect(await en.run(enInput, enReason)).toEqual({ decision: 'deny', reason:
+    `atlas-slack: the shortest card the module can build is ${enOver} characters against the Claude Code limit of 2000: the head, the text or its «shown X of Y» line, the line that says the card is shortened (where it has lines to shorten), the door lines and the question. So there is no card — nothing was sent. Do not shorten the message text or the blocks: in that number the text is already down to its «shown X of Y» line, and the blocks are not in it. If your own declared checks (provenance.checks) are long, shorten them and call the send again. If anything else is long (the intention: line of the ledger file, a recipient or a file name, a new topic, description or name, the people of the call, a quoted message), tell the person and change nothing.` })
+  expect(en.s.asked).toEqual([])
+})
+
+test('the «shown X of Y» line is never cut: a card carries it whole with its door lines, or there is no card', async () => {
+  // the verifier's case: a 1,700-character text, one 900-character block, a declared check of growing length
+  const reason = 'Аня → #team-platform: сообщение ниже (1700 симв.). Твоим голосом, с пометкой 💙 Atlas. Отправить?\n' +
+    'ledger: ✅ аудит Cicero 2026-12-28 · f.md\nintention: сообщить команде о переносе выпуска\nclass A · policy team-3 · comm x · op 1'
+  let cards = 0
+  let over = 0
+  for (let n = 1; n <= 2200; n++) {
+    const p = planCard({ method: 'chat.postMessage', as_bot: false,
+      params: { channel: 'C1', text: 'm'.repeat(1700), blocks: [{ type: 'section', text: { text: 'B'.repeat(900) } }] },
+      provenance: { checks: { recipient: 'r'.repeat(n) } } }, reason)
+    if (p.over !== undefined) { over++; expect(p.card).toBe(''); continue }
+    cards++
+    expect(p.card.length).toBeLessThanOrEqual(ASK_CAP)
+    expect(p.card.split('\n').filter(l => l.startsWith('… показано'))).toEqual([`… показано ${p.shown} из 1700 знаков — полный текст в транскрипте выше`])
+    expect(p.card).toContain('\nДверь:  👤 адресат ✅')
+    expect(p.card).toContain('\nКонтекст проверил:  адресат и регистр — ' + 'r'.repeat(n) + '\n')
+    expect(p.card).toContain(`\nНе проверено:       ${BAD} раскрытие участия ассистента\n`)
+    expect(p.card.endsWith('\n\nОтправить?')).toBe(true)
+  }
+  expect(cards).toBeGreaterThan(1000)
+  expect(over).toBeGreaterThan(100)
+})
+
+test('a print longer than MAX_PRINT_ROWS gives no card; a print of exactly MAX_PRINT_ROWS rows gives the card', async ($, on) => {
+  const lines = (k: number) => Array.from({ length: k }, (_, i) => `строка ${String(i).padStart(3, '0')}: лабораторный текст`).join('\n')
+  const exact = lines(MAX_PRINT_ROWS - 1)          // the head row and 149 lines
+  const more = lines(MAX_PRINT_ROWS)
+  expect(printRows(planCard(longSend(exact), longReason(exact.length))).length).toBe(MAX_PRINT_ROWS)
+  expect(printRows(planCard(longSend(more), longReason(more.length))).length).toBe(MAX_PRINT_ROWS + 1)
+  let asked = 0
+  const printed: string[] = []
+  const debug: string[] = []
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: longReason(9999) }))
+  on('ui.log', (_, e) => { const l = e as Logged; (l.to === 'debug' ? debug : printed).push(l.text); return { value: undefined } })
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => { asked++; return answer('Отправить')(_, e) })
+  expect((await $.tool.check({ tool: SLACK_API, input: longSend(exact) })).decision).toBe('allow')
+  expect(printed.length).toBe(MAX_PRINT_ROWS)
+  expect(asked).toBe(1)
+  const v = await $.tool.check({ tool: SLACK_API, input: longSend(more) })
+  expect(v).toEqual({ decision: 'deny', reason:
+    'atlas-slack: над карточкой пришлось бы напечатать текст сообщения (151 строк) — всего 151 строк при пределе 150, поэтому карточки нет — ничего не отправлено. Скажи это человеку и сделай то, что он выберет.' })
+  expect(printed.length).toBe(MAX_PRINT_ROWS)                 // nothing printed for the refused one
+  expect(asked).toBe(1)
+  expect(debug.at(-1)).toBe('atlas-slack: approval card not shown (print 151 rows > 150)')
+})
+
+test('a param the compact card cuts is printed whole above the card; its cut is exact and keeps surrogate pairs whole', async ($, on) => {
+  // the 300th character is a space: the card shows 299, and the count says so
+  const spaced = 'a'.repeat(299) + ' ' + 'b'.repeat(200)
+  const p1 = planTransitionalCard('canvases.create', { title: 'T', markdown: spaced }, false, 'Slack write: canvases.create' + TAIL, 'en')
+  expect(p1.card).toContain('\n  markdown: ' + 'a'.repeat(299) + '… 201 more chars — full text in the transcript above\n')
+  expect(p1.params).toEqual([{ key: 'markdown', value: spaced, shown: 299 }])
+  expect(printRows(p1)).toEqual(['the full value of markdown, 500 characters; the card below shows 299', spaced])
+  // an emoji across the cut stays whole: it goes to the hidden part
+  const emo = 'a'.repeat(299) + EMOJI + 'tail'
+  const p2 = planTransitionalCard('canvases.create', { markdown: emo }, false, 'Slack write: canvases.create' + TAIL, 'en')
+  expect(p2.card).toContain('\n  markdown: ' + 'a'.repeat(299) + `… ${emo.length - 299} more chars — full text in the transcript above\n`)
+  expect(loneHalf(p2.card)).toBe(false)
+  // a text and a param cut on one card: both are printed, the text first
+  const both = planTransitionalCard('reminders.add', { text: filler(2500), time: 'in 5 minutes', note: 'n'.repeat(400) }, false,
+    'Slack write: reminders.add' + TAIL, 'en')
+  const rows = printRows(both)
+  expect(rows[0]).toBe(`the full message text, 2500 characters; the card below shows ${both.shown}`)
+  expect(rows.at(-2)).toBe('the full value of note, 400 characters; the card below shows 300')
+  expect(rows.at(-1)).toBe('n'.repeat(400))
+  // the card under a cut param of 5,000 characters, through tool.check: the value is printed before the card
+  const printed: string[] = []
+  let seen = ''
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: ask('Slack write: users.profile.set', {}) }))
+  on('ui.log', (_, e) => { const l = e as Logged; if (l.to === 'transcript') printed.push(l.text); return { value: undefined } })
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    seen = (e as { questions: { question: string }[] }).questions[0]!.question
+    return answer('Нет')(_, e)
+  })
+  await $.tool.check({ tool: SLACK_API, input: { method: 'users.profile.set', params: { profile: 'Q'.repeat(5000) } } })
+  expect(seen).toContain('\n  profile: ' + 'Q'.repeat(300) + '… ещё 4700 симв. — полный текст в транскрипте выше\n')
+  expect(printed).toEqual(['полное значение profile, 5000 знаков; на карточке ниже показано 300',
+    'Q'.repeat(LOG_PART), 'Q'.repeat(LOG_PART), 'Q'.repeat(5000 - 2 * LOG_PART)])
+})
+
+test('askFailure classes by the start of the engine\'s reason: an echo of card text cannot change the class', async () => {
+  expect(askFailure(new Error('$.ui.ask: no answer (InputValidationError: the dialog was dismissed)')).kind).toBe('refused')
+  expect(askFailure(new Error("$.ui.ask: no answer (The user doesn't want to proceed: «…InputValidationError in prod…»)")).kind).toBe('dismissed')
+  expect(askFailure(new Error('$.ui.ask: no answer (failed for question: Кому: #x Текст: we dismissed the vendor)')).kind).toBe('other')
+  expect(askFailure(new Error("$.ui.ask: no answer (The user doesn't want to proceed. Text: no tool named foo)")).kind).toBe('dismissed')
+  expect(askFailure(new Error('$.ui.ask: no answer (A text that says InputValidationError later)')).kind).toBe('other')
+  // `no-tool` needs the question tool's name
+  expect(askFailure(new Error('$.tool.call: no tool named "Bash" in this session')).kind).toBe('other')
+  expect(askFailure(new Error('atlas-slack: $.tool.call: no tool named "AskUserQuestion" in this session')).kind).toBe('no-tool')
+  expect(askFailure(new Error('atlas-slack: $.ui.ask: no answer ($.tool.call: no tool named "AskUserQuestion" in this session)')).kind).toBe('no-tool')
+  // no reason at all
+  expect(askFailure(new Error(''))).toEqual({ kind: 'other', why: '' })
+  expect(askFailure(new Error('$.ui.ask: no answer ()'))).toEqual({ kind: 'other', why: '' })
+  expect(askFailure(undefined)).toEqual({ kind: 'other', why: '' })
+  expect(askFailure(Object.create(null)).kind).toBe('other')           // a value with no text of its own
+})
+
+test('an engine that names no reason gets no empty quote in the deny reason', async () => {
+  const quiet = standIn(() => false, async () => { throw new Error('') })
+  expect(await quiet.run(SEND, REASON)).toEqual({ decision: 'deny', reason:
+    'atlas-slack: карточка одобрения не получила ответа (Claude Code не назвал причину) — ничего не отправлено; спроси человека, что делать дальше' })
+  const refusedQuiet = standIn(() => false, async () => { throw new Error('$.ui.ask: no answer (InputValidationError)') })
+  expect(await refusedQuiet.run(SEND, REASON)).toEqual({ decision: 'deny', reason:
+    'atlas-slack: Claude Code отказался показать карточку одобрения (Claude Code не назвал причину) — ничего не отправлено. Не повторяй тот же вызов без изменений: скажи человеку эту причину.' })
+})
+
+
+test('the shortest-card deny counts exactly the lines it names (the verifier\'s two shapes)', async () => {
+  const reason = (n: number) => `Аня → #team: сообщение ниже (${n} симв.). Твоим голосом, с пометкой 💙 Atlas. Отправить?\nclass A · policy p · op 1`
+  const head = (thread: boolean) => [`Кому:    #team · ${thread ? 'в тред' : 'в чат'} · сейчас`, 'От кого: Аня (твоим голосом, пометка 💙 Atlas)', '', 'Текст:']
+  const door = (w: number) => ['', 'Дверь:  👤 адресат ✅ · 🎙 голос ✅ Аня + 💙 · 🔏 привязка ✅ · 📓 журнал ✅ · 📜 политика ✅',
+    'Контекст проверил:  адресат и регистр — ' + 'r'.repeat(w), `Не проверено:       ${BAD} раскрытие участия ассистента`, '', 'Отправить?']
+  const shownLine = (x: number, y: number) => `… показано ${x} из ${y} знаков — полный текст в транскрипте выше`
+  const note = (n: number) => `… карточка сокращена до предела Claude Code: не показано ${n} знаков — полная карточка в транскрипте выше`
+  const len = (ls: string[]) => ls.join('\n').length
+  const plan = (text: string, thread: boolean, w: number) => planCard({ method: 'chat.postMessage', as_bot: false,
+    params: { channel: 'C1', text, ...(thread ? { thread_ts: '1.2' } : {}) }, provenance: { checks: { recipient: 'r'.repeat(w) } } }, reason(text.length))
+  // a 1,200-character text with no middle line; a 2-character text under a thread line
+  for (const [text, thread] of [['m'.repeat(1200), false], ['hi', true]] as const) {
+    let denied = 0
+    for (let w = 1500; w <= 2000; w++) {
+      const p = plan(text, thread, w)
+      if (p.over === undefined) { expect(p.card.length).toBeLessThanOrEqual(ASK_CAP); continue }
+      denied++
+      const body = p.shown === text.length ? text
+        : p.shown > 0 ? text.slice(0, p.shown) + '\n' + shownLine(p.shown, text.length) : shownLine(0, text.length)
+      const middle = thread ? ['(в тред 1.2)'] : []
+      expect(p.over).toBe(len([...head(thread), body, ...(middle.length ? [note(len(middle))] : []), ...door(w)]))
+      expect(p.over).toBeGreaterThan(ASK_CAP)
+    }
+    expect(denied).toBeGreaterThan(100)
+  }
+  // the first denied width of the first shape: the deny says 2,001, and 2,001 is the length of the lines it names
+  let first = 0
+  for (let w = 1500; w <= 2000 && !first; w++) if (plan('m'.repeat(1200), false, w).over !== undefined) first = w
+  expect(plan('m'.repeat(1200), false, first).over).toBe(2001)
+  expect(len([...head(false), shownLine(0, 1200), ...door(first)])).toBe(2001)
+  expect(plan('m'.repeat(1200), false, first - 1).card.length).toBe(2000)       // one character less: the card, at the limit
+})
+
+test('the row-limit deny names what is too long: the text, a param, or the whole card', async ($, on) => {
+  // a param: 300,000 characters print in parts of LOG_PART under one head row
+  const huge = planTransitionalCard('canvases.create', { markdown: 'q'.repeat(300000) }, false, ask('Slack write: canvases.create', {}), 'ru')
+  const hugeRows = printRows(huge).length
+  expect(hugeRows).toBe(1 + Math.ceil(300000 / LOG_PART))
+  // the text and a param on one compact card: both are named, with their rows
+  const lines = Array.from({ length: 120 }, (_, i) => `строка ${i}: лабораторный текст`).join('\n')
+  const both = planTransitionalCard('reminders.add', { text: lines, time: 'in 5 minutes', note: 'n'.repeat(60000) }, false,
+    'Slack write: reminders.add' + TAIL, 'en')
+  // the whole card: a block of 200 lines makes the guard cut, and the whole card prints one row per line
+  const tallParams = { channel: 'C1', text: 'fallback',
+    blocks: [{ type: 'section', text: { type: 'mrkdwn', text: Array.from({ length: 200 }, (_, i) => `ряд ${i} ` + 'b'.repeat(20)).join('\n') } }] }
+  const tallReason = 'Atlas → #team: “fallback”. Голос бота, по твоему запросу. Отправить?\nclass B-h · policy p · op 1 · blocks 1'
+  const tall = planCard({ method: 'chat.postMessage', as_bot: true, params: tallParams }, tallReason)
+  expect(tall.full).toBeDefined()
+  const tallRows = printRows(tall).length
+  expect(tallRows).toBeGreaterThan(MAX_PRINT_ROWS)
+  const reasons: string[] = []
+  let asked = 0
+  let which = 0
+  const cases = [
+    { input: { method: 'canvases.create', params: { markdown: 'q'.repeat(300000) } }, reason: ask('Slack write: canvases.create', {}) },
+    { input: { method: 'reminders.add', params: { text: lines, time: 'in 5 minutes', note: 'n'.repeat(60000) } }, reason: 'Slack write: reminders.add' + TAIL },
+    { input: { method: 'chat.postMessage', as_bot: true, params: tallParams }, reason: tallReason },
+  ]
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: cases[which]!.reason }))
+  on('ui.log', () => ({ value: undefined }))
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => { asked++; return answer('Нет')(_, e) })
+  for (which = 0; which < cases.length; which++) reasons.push((await $.tool.check({ tool: SLACK_API, input: cases[which]!.input })).reason ?? '')
+  expect(asked).toBe(0)
+  expect(reasons[0]).toBe(`atlas-slack: над карточкой пришлось бы напечатать значение параметра markdown (${hugeRows} строк) — всего ${hugeRows} строк при пределе 150, поэтому карточки нет — ничего не отправлено. Скажи это человеку и сделай то, что он выберет.`)
+  const textRows = fullTextLog(lines, both.shown, 'en').length
+  const noteRows = printRows(both).length - textRows
+  expect(reasons[1]).toBe(`atlas-slack: the module would have to print the message text (${textRows} rows), the value of the param note (${noteRows} rows) above the card — ${textRows + noteRows} rows in all, against a limit of 150 — so there is no card and nothing was sent. Tell the person and do what the person chooses.`)
+  expect(reasons[2]).toBe(`atlas-slack: над карточкой пришлось бы напечатать всю карточку (${tallRows} строк) — всего ${tallRows} строк при пределе 150, поэтому карточки нет — ничего не отправлено. Скажи это человеку и сделай то, что он выберет.`)
+})
