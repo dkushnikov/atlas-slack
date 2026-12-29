@@ -81,19 +81,24 @@ def _one(value) -> str:
     sentence where it is one short line."""
     return " ".join(str(value).split())
 
+
 _T = {
     "en": {"bot_voice": "Bot voice, on your request.", "person_voice": "In your voice, marked 💙 {bot}.",
            "send": "Send?", "resend": "Resend.", "thread": " (in thread)", "broadcast": " + also to the channel",
            "below": "message below", "chars": "chars", "you": "You", "bot": "the bot", "scheduled": " · scheduled for {when}",
            "edit": " · edit of the message from {when}", "ephemeral": " · visible only to {user}", "me": " · /me",
            "was": "was: ", "was_unread": "was: ⚠ not read ({why})", "comment_below": "comment below",
-           "no_policy": "⚠ no context policy — the built-in strict policy applies", "ledger_unread": "ledger: ⚠ not read"},
+           "no_policy": "⚠ no context policy — the built-in strict policy applies", "ledger_unread": "ledger: ⚠ not read",
+           "declared_outside": "declared, not in the chat = {who}", "declared_missing": "in the chat, not declared = {who}",
+           "declared_words": "declared entries that are no user id, not compared = {n}"},
     "ru": {"bot_voice": "Голос бота, по твоему запросу.", "person_voice": "Твоим голосом, с пометкой 💙 {bot}.",
            "send": "Отправить?", "resend": "Повторная отправка.", "thread": " (в тред)",
            "broadcast": " + в канал", "below": "сообщение ниже", "chars": "симв.", "you": "Ты", "bot": "бот", "scheduled": " · отложено на {when}",
            "edit": " · правка сообщения от {when}", "ephemeral": " · видно только {user}", "me": " · /me",
            "was": "было: ", "was_unread": "было: ⚠ не прочитано ({why})", "comment_below": "комментарий ниже",
-           "no_policy": "⚠ политики контекста нет — действует встроенная строгая", "ledger_unread": "ledger: ⚠ не прочитан"},
+           "no_policy": "⚠ политики контекста нет — действует встроенная строгая", "ledger_unread": "ledger: ⚠ не прочитан",
+           "declared_outside": "объявлен, но не в чате = {who}", "declared_missing": "в чате, но не объявлен = {who}",
+           "declared_words": "объявлено записей не по форме id, не сверены = {n}"},
 }
 # Params the prompt already shows in words — not repeated in the technical line.
 _SHOWN_PARAMS = ("channel", "text", "blocks", "thread_ts", "_raw", "ts", "user", "post_at", "file", "content",
@@ -106,7 +111,8 @@ def _when(post_at) -> str:
     try:
         return _t.strftime("%d.%m %H:%M %Z", _t.localtime(float(post_at)))      # the hook host's zone, named
     except (TypeError, ValueError, OverflowError):
-        return _one(post_at)
+        from atlas_slack.names import safe
+        return safe(post_at)
 
 
 TECH_WAIVED = "checks waived"   # technical-line token: the send's required checks waived by required_checks_exempt
@@ -117,6 +123,50 @@ TECH_WAIVED = "checks waived"   # technical-line token: the send's required chec
 # writes it: the token sits right after the policy (and the waiver), a position that no caller's value reaches.
 PRIOR_PREFIX = "prior: "
 TECH_PRIOR = "prior json"
+# A group DM whose members the gate read from Slack for this prompt: the people in the sentence are those members,
+# not the call's own list. TECH_MEMBERS_DIFFER where the call declared people and, by user id, its list is not the
+# members (an entry that is no user id cannot be compared, and counts as a difference). The
+# token sits after the policy, the waiver and TECH_PRIOR, before every caller-supplied value of the line: the card
+# reads it by position. Without it the card does not take the people of a group DM as read by the door.
+TECH_MEMBERS = "members read"
+TECH_MEMBERS_DIFFER = "members differ"
+
+
+def _upload_label(params: dict) -> str:
+    """The label of an upload for the sentence (`shaping.upload_label`), with the caller's part of it through
+    `names.safe`: a file name or a title ends where the gate ends it, not at a mark of its own. The label is
+    `<name> (<size>)` or `<name> (<n> chars)`, or the gate's own words (`<n> files`, `file`)."""
+    from atlas_slack import shaping as _shaping
+    from atlas_slack.names import NBSP, shown_name
+    label = _shaping.upload_label(params)
+    items = params.get("file_uploads")
+    if (isinstance(items, list) and items) or not (isinstance(params.get("file"), str) or isinstance(params.get("content"), str)):
+        return label
+    name, sep, size = label.rpartition(" (")
+    if not sep:
+        return shown_name(label, None) or "?"
+    shown = shown_name(name, None) or "?"
+    # the card ends the label at a full stop with a space after it: a name that ends with a full stop gets a no-break
+    # space before the gate's own `(size)`
+    return f"{shown}{NBSP if shown.endswith('.') else ' '}({size}"
+
+
+def _people(names: tuple, more: int) -> str:
+    """Names on one line, and how many more there are."""
+    return ", ".join([*names, *([f"+{more}"] if more else [])])
+
+
+def target_notes(tgt, t: dict) -> str:
+    """What the call's own list of people has that the members of a group DM do not, and the other way round:
+    one note in square brackets for each kind, in the prompt's language. `''` where the two agree."""
+    notes = []
+    if tgt.strangers or tgt.more_strangers:
+        notes.append(t["declared_outside"].format(who=_people(tgt.strangers, tgt.more_strangers)))
+    if tgt.silent or tgt.more_silent:
+        notes.append(t["declared_missing"].format(who=_people(tgt.silent, tgt.more_silent)))
+    if tgt.words:
+        notes.append(t["declared_words"].format(n=tgt.words))
+    return "".join(f" [{n}]" for n in notes)
 
 
 def prior_line(prior: dict | None) -> str:
@@ -131,10 +181,17 @@ def prior_line(prior: dict | None) -> str:
 
 
 def describe_send(v: Verdict, params: dict, as_bot: bool, profile=None, names=None, op_short: str = "",
-                  prior: dict | None = None) -> str:
+                  prior: dict | None = None, budget: bool = True) -> str:
     """The approval prompt: one human sentence, the text, one technical line (A4 "the adapter shows these fields").
 
-    Recipient by name (names.py), language from the profile. Every line of the message text below the
+    Recipient by name (names.py), language from the profile. The people of a group DM are its members as Slack
+    returned them for this prompt; the call's own list (`provenance.target.users`) is only compared with them
+    (`target_notes`). A target that the gate could not name whole carries `(unresolved)`: a channel, the person
+    of a DM, the viewer of an ephemeral, a member of a group DM, a group DM whose members were not read or whose
+    declared people differ. Inside the sentence, no name and no value of the caller before the message text holds
+    a mark that the card module splits or trims the sentence at (`names.safe`: the sender, the bot, every name of
+    the target, a time that is no number, the label of an upload). The live reads of the prompt stop after
+    `names.BUDGET_S`; with `budget=False` the caller has started that budget itself. Every line of the message text below the
     sentence starts with `TEXT_INDENT`, and a value of the caller on one of the gate's own lines stands on
     one line (`_one`): the lines that start at the first column are the gate's own. Machine detail — row, mode,
     profile, origin, empty checks — lives in the journal, not in the prompt. `chat.update`
@@ -142,15 +199,23 @@ def describe_send(v: Verdict, params: dict, as_bot: bool, profile=None, names=No
     `prior:` JSON line with the whole prior text for the card module (`prior_line`); `files.uploadV2`
     says `📎 <name> (<size>)` and treats `initial_comment` as the text.
     """
-    from atlas_slack.names import Names
+    from atlas_slack.names import BUDGET_S, UNRESOLVED, Names, shown_token
     profile = profile or load_profile()
     t = _T.get(getattr(profile, "language", "en"), _T["en"])
     p = v.provenance or {}
     names = names or Names(profile)
-    bot = names.user(profile.bot_user_id, prefer_bot=True) or t["bot"]
-    sender = bot if as_bot else (names.user(profile.person_user_id) or t["you"])
-    target, _ = names.channel(v.channel, as_bot, (p.get("target") or {}).get("users"))
-    bot, sender, target = _one(bot), _one(sender), _one(target)
+    if budget:
+        names.budget(BUDGET_S)
+    # a name goes through `safe` (`names.shown`); the gate's own words for a sender with no name stand as they are
+    bot = names.shown(profile.bot_user_id, True) or t["bot"]
+    sender = bot if as_bot else names.shown(profile.person_user_id) or t["you"]
+    # An ephemeral is read by its one viewer, whom the policy adds to the declared list: the other members of
+    # the chat do not see it, so the list is not compared with them.
+    declared = None if v.method == "chat.postEphemeral" else (p.get("target") or {}).get("users")
+    tgt = names.target(v.channel, as_bot, declared)
+    target = tgt.label              # every name in it went through `safe` (names.py)
+    if tgt.differs:
+        target += target_notes(tgt, t) + f" {UNRESOLVED}"
     if params.get("thread_ts"):
         target += t["thread"]
     if str(params.get("reply_broadcast", "")).lower() in ("true", "1"):
@@ -160,7 +225,8 @@ def describe_send(v: Verdict, params: dict, as_bot: bool, profile=None, names=No
     if v.method == "chat.update":
         target += t["edit"].format(when=_when(params.get("ts")))
     elif v.method == "chat.postEphemeral":
-        target += t["ephemeral"].format(user=_one(names.user(params.get("user"), prefer_bot=as_bot) or params.get("user")))
+        viewer = names.shown(params.get("user"), as_bot)
+        target += t["ephemeral"].format(user=viewer or f"{shown_token(params.get('user'))} {UNRESOLVED}")
     elif v.method == "chat.meMessage":
         target += t["me"]
     upload = v.method == "files.uploadV2"
@@ -169,8 +235,7 @@ def describe_send(v: Verdict, params: dict, as_bot: bool, profile=None, names=No
     # inside the sentence only where it is one line by every kind of line break
     inline = text and len(text) <= TEXT_INLINE and text.splitlines() == [text]
     if upload:
-        from atlas_slack import shaping as _shaping
-        what = f"📎 {_one(_shaping.upload_label(params))}"
+        what = f"📎 {_upload_label(params)}"
         if text:
             what += f" + “{text}”" if inline else f" + {t['comment_below']} ({len(text)} {t['chars']})"
     else:
@@ -217,6 +282,8 @@ def describe_send(v: Verdict, params: dict, as_bot: bool, profile=None, names=No
         tech.append(TECH_WAIVED)
     if v.method == "chat.update":
         tech.append(TECH_PRIOR)       # before every caller-supplied value of the line: the card reads it by position
+    if tgt.members:
+        tech.append(TECH_MEMBERS_DIFFER if tgt.differs else TECH_MEMBERS)   # by position too, after TECH_PRIOR
     if p.get("comm_id"):
         tech.append(f"comm {_one(p['comm_id'])}")
     if op_short:
@@ -256,11 +323,12 @@ def _emit(decision: str, reason: str = "", updated_input: dict | None = None) ->
     return out
 
 
-def _prior_reader(profile):
-    """The hook's read of a message before an edit — through Names' live-read switch and 3 s timeout
+def _prior_reader(profile, names=None):
+    """The hook's read of a message before an edit — through Names' live-read switch, its 3 s timeout and the
+    budget of the prompt where `names` is the prompt's own
     (`resolve_names: false` / ATLAS_SLACK_RESOLVE_NAMES=0 → no read; the server still reads before the send)."""
     from atlas_slack.names import Names
-    names = Names(profile)
+    names = names or Names(profile)
     if not names.live:
         return None
     return lambda m, pr, b: names._read(m, pr, b) or {"ok": False, "error": "read failed"}
@@ -419,12 +487,17 @@ def hook_output(data: dict, profile=None, prior_reader=None) -> dict:
                              "guarantee that a human sees this prompt; switch to default (or auto) mode, or list "
                              "the mode in the profile's decision_permission_modes")
     prior = None
+    # One lookup for the whole prompt: the read of the message before an edit and the names of the sentence share
+    # the budget of the live reads.
+    from atlas_slack.names import BUDGET_S, Names
+    names = Names(profile)
+    names.budget(BUDGET_S)
     if method == "chat.update":
         # The message before the edit — for the prompt («было → станет») and the author check, before any
         # token is issued (a denied edit leaves no decision row). Unreadable → the prompt says so; the
         # server reads again before the send and Slack enforces the author in the last resort.
         from atlas_slack import prior as prior_mod
-        reader = prior_reader or _prior_reader(profile)
+        reader = prior_reader or _prior_reader(profile, names)
         prior = (prior_mod.fetch_prior(reader, params.get("channel"), params.get("ts"), as_bot) if reader
                  else {"error": "live reads off"})
         why = prior_mod.author_problem(prior, as_bot, profile)
@@ -444,7 +517,7 @@ def hook_output(data: dict, profile=None, prior_reader=None) -> dict:
         return _emit("deny", f"atlas-slack refused — journal_unavailable: cannot record the decision ({e})")
     caller_prov = prov_in if isinstance(prov_in, dict) else {}
     op_short = (caller_prov.get("op_id") or decision_mod.derive_op_id(v.op_hash, token))[:8]
-    reason = describe_send(v, params, as_bot, profile, op_short=op_short, prior=prior)
+    reason = describe_send(v, params, as_bot, profile, names, op_short=op_short, prior=prior, budget=False)
     if profile.decision_fallback:
         return _emit("ask", reason)
     # Compact wire form: only what the caller supplied + the decision. Defaults (origin,

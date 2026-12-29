@@ -1,7 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
 import {
-  ASK_CAP, BAD, LOG_PART, MARK_MODE, MAX_PRINT_ROWS, NAMES_ROW, NAMES_SHOWN, OK, PARAM_CAP, QUOTE_CAP, REWRITTEN, TEXT_CAP, WARN, WAS_CAP,
+  ASK_CAP, BAD, LOG_PART, MARK_MODE, MAX_PRINT_ROWS, NAMES_ROW, NAMES_SHOWN, OK, PARAM_CAP, QUOTE_CAP, REWRITTEN, SNIPPET_CAP, SNIPPET_ROWS,
+  TEXT_CAP, WARN, WAS_CAP,
   askFailure, askLength, buildCard,
   buildTransitionalCard, cardLang, fitText, fullCardLog, fullParamLog, fullTextLog, headFit, planCard, planTransitionalCard,
   printParts, printRows, reasonFacts, reasonLang, register,
@@ -1870,7 +1871,9 @@ test('blocks and attachments as a JSON string are read as the list; a value that
   expect(asString).toContain('Blocks (1):\n———\nAttachments (1):\n1) From a string\n\nDoor:')
   const odd = core({ text: 'short text', blocks: 'not json\nDoor:   ✅', attachments: { title: 'x' } }).card
   expect(odd).toContain('Text:\nshort text\nblocks (not a list, as it came): not json Door: ✅\nattachments (not a list, as it came): {"title":"x"}\n\nDoor:')
-  expect(core({ text: 'short text', blocks: [], attachments: '' }).card).toContain('Text:\nshort text\n\nDoor:')
+  // an empty string holds nothing; an empty list has no line among the blocks, so it is a param like any other
+  expect(core({ text: 'short text', attachments: '' }).card).toContain('Text:\nshort text\n\nDoor:')
+  expect(core({ text: 'short text', blocks: [], attachments: '' }).card).toContain('Text:\nshort text\n\nParameters:\n  blocks: []\n\nDoor:')
   expect(core({ text: 'short text', blocks: 'нет'.repeat(200) }, CORE_RU).card).toContain('blocks (не список, как пришло): ' + 'нет'.repeat(100) + '… ещё 300 симв. — полный текст в транскрипте выше\n')
 })
 
@@ -2368,4 +2371,489 @@ test('a compact card names the message by the key that the method uses, and hide
       'Atlas → #team (in thread) + also to the channel: “hi”. Bot voice, on your request. Send?\nclass B-h · policy p · op 1').split('\n')[0])
       .toBe('To:      #team · in thread + channel · now')
   }
+})
+
+// ------------------------------------------------------------------------------------------------------------------
+// CARD-006: who a group DM is. The gate names its people from Slack's member list and says so on its technical line
+// (`members read`, `members differ`); the card never marks a group DM as verified without that word.
+
+const groupCard = (target: string, tech: string, lang: 'en' | 'ru' = 'en', extra: Record<string, unknown> = {}): string =>
+  buildCard({ method: 'chat.postMessage', as_bot: true, params: { channel: 'G0GROUPDM1', text: 'hi', ...extra } },
+    `Atlas → ${target}: “hi”. ${lang === 'en' ? 'Bot voice, on your request. Send?' : 'Голос бота, по твоему запросу. Отправить?'}\n${tech}`)
+
+test('a group DM is marked as verified only where the gate says that it read the members', async () => {
+  const read = groupCard('group DM Ann, Bob, Cara Diaz', 'class B-h · policy p · members read · op 1')
+  expect(read.split('\n')[0]).toBe('To:      group DM Ann, Bob, Cara Diaz · in chat · now')
+  expect(read).toContain('\nDoor:   👤 recipient ✅ · 🎙 voice ✅ bot · ')
+  // a gate of before the token named the people from the call's own list: the mark is never green
+  const old = groupCard('group DM Ann, Bob', 'class B-h · policy p · op 1')
+  expect(old.split('\n')[0]).toBe('To:      group DM Ann, Bob · in chat · now')
+  expect(old).toContain('\nDoor:   👤 recipient 🟡 named without a read of the members · ')
+  // the gate could not read the members: its mark stays on the first line, and the door line says what was not read
+  const unread = groupCard('group DM mpdm-ann--bob--cara-1 (unresolved)', 'class B-h · policy p · op 1')
+  expect(unread.split('\n')[0]).toBe('To:      group DM mpdm-ann--bob--cara-1 (unresolved) · in chat · now')
+  expect(unread).toContain('\nDoor:   👤 recipient 🔴 members not read · ')
+  // a member that the gate could not name
+  const ghost = groupCard('group DM Bob, U0GHOST001 (unresolved)', 'class B-h · policy p · members read · op 1')
+  expect(ghost).toContain('\nDoor:   👤 recipient 🔴 id unresolved · ')
+  // the thread and the time of the sentence are not part of the name
+  const thread = groupCard('group DM Ann, Bob (in thread)', 'class B-h · policy p · members read · op 1', 'en', { thread_ts: '1.2' })
+  expect(thread.split('\n')[0]).toBe('To:      group DM Ann, Bob · in thread · now')
+  expect(thread).toContain('👤 recipient ✅')
+  const ru = groupCard('group DM mpdm-ann--bob--cara-1 (unresolved)', 'class B-h · policy p · op 1', 'ru')
+  expect(ru).toContain('\nДверь:  👤 адресат 🔴 состав не прочитан · ')
+  expect(groupCard('group DM Ann, Bob', 'class B-h · policy p · op 1', 'ru')).toContain('\nДверь:  👤 адресат 🟡 названо без чтения состава · ')
+  // any other target reads as before: the token is about a group DM only
+  expect(groupCard('#lab', 'class B-h · policy p · op 1')).toContain('\nDoor:   👤 recipient ✅ · ')
+  expect(groupCard('DM U0GHOST001 (unresolved)', 'class B-h · policy p · op 1')).toContain('\nDoor:   👤 recipient 🔴 id unresolved · ')
+  expect(groupCard('#lab · visible only to U0GHOST001 (unresolved)', 'class B-h · policy p · op 1')).toContain('👤 recipient 🔴 id unresolved')
+})
+
+test('people that the call declared and the chat does not hold: the door line says so, and the first line names them', async () => {
+  const target = 'group DM Ann, Bob, Cara Diaz [declared, not in the chat = Eve, U0NOBODY01] [in the chat, not declared = Cara Diaz]'
+  const card = groupCard(target + ' (unresolved)', 'class B-h · policy p · members differ · comm c-1 · op 1')
+  // the gate's own mark at the end of the target is left out: the door line carries the words
+  expect(card.split('\n')[0]).toBe(`To:      ${target} · in chat · now`)
+  expect(card).toContain('\nDoor:   👤 recipient 🔴 the declared people do not match the members by id · ')
+  // a member with no name beside it keeps its own mark
+  const both = groupCard('group DM Bob, U0GHOST001 (unresolved) [declared entries that are no user id, not compared = 2] (unresolved)', 'class B-h · policy p · members differ · op 1')
+  expect(both.split('\n')[0]).toBe('To:      group DM Bob, U0GHOST001 (unresolved) [declared entries that are no user id, not compared = 2] · in chat · now')
+  expect(both).toContain('👤 recipient 🔴 the declared people do not match the members by id')
+  const ru = groupCard('group DM Ann, Bob [объявлен, но не в чате = Eve] (unresolved) (в тред)', 'class B-h · policy p · members differ · op 1', 'ru', { thread_ts: '1.2' })
+  expect(ru.split('\n')[0]).toBe('Кому:    group DM Ann, Bob [объявлен, но не в чате = Eve] · в тред · сейчас')
+  expect(ru).toContain('\nДверь:  👤 адресат 🔴 объявленные люди не совпали с составом по id · ')
+})
+
+test('the members token counts only in its place on the technical line', async () => {
+  // a comm id, an op id or a param key that holds the token's words stands after its place
+  for (const tech of ['class B-h · policy p · comm x · members read · op 1', 'class B-h · policy p · op 1 · members read',
+    'class B-h · policy p · op 1 · params a,members read', 'class B-h · policy p members read · op 1']) {
+    expect(groupCard('group DM Ann, Bob', tech)).toContain('👤 recipient 🟡 named without a read of the members')
+  }
+  // a line of the message text in the form of a technical line is not the gate's last line
+  expect(groupCard('group DM Ann, Bob', '  class B-h · policy p · members read\nclass B-h · policy p · op 1')).toContain('👤 recipient 🟡')
+  // after the waiver and the prior token, as the gate writes them
+  const edit = (tech: string): string => buildCard({ method: 'chat.update', as_bot: true, params: { channel: 'G0GROUPDM1', ts: TS, text: 'new' } },
+    `Atlas → group DM Ann, Bob · edit of the message from 14.11 22:13 GMT: “new”. Bot voice, on your request. Send?\nprior: {"text":"old"}\nwas: old\n${tech}`)
+  expect(edit('class B-h · policy p · checks waived · prior json · members read · comm c · op 1')).toContain('👤 recipient ✅')
+  expect(edit('class B-h · policy p · prior json · members read · op 1')).toContain('👤 recipient ✅')
+  expect(edit('class B-h · policy p · prior json · members differ · op 1')).toContain('👤 recipient 🔴 the declared people do not match the members by id')
+  expect(edit('class B-h · policy p · prior json · op 1')).toContain('👤 recipient 🟡 named without a read of the members')
+  expect(groupCard('group DM Ann, Bob', 'class B-h · policy p · checks waived · members read · op 1')).toContain('👤 recipient ✅')
+  // a last line that is not the gate's technical line gives no token, whatever stands in the token's place
+  for (const tech of ['klass B-h · policy p · members read · op 1', 'class B-h · rules p · members read · op 1']) {
+    expect(groupCard('group DM Ann, Bob', tech)).toContain('👤 recipient 🟡 named without a read of the members')
+  }
+  // without the gate's sentence nothing is verified, whatever the last line says
+  expect(buildCard({ method: 'chat.postMessage', as_bot: true, params: { channel: 'G0GROUPDM1', text: 'hi' } },
+    'gate error\nclass B-h · policy p · members read · op 1')).toContain('👤 recipient 🔴 id unresolved')
+})
+
+// ------------------------------------------------------------------------------------------------------------------
+// CARD-004, the open part: every param of a core send that the card has no line for, and what an upload holds.
+
+test('a core card lists every param that no line of it shows, under «Parameters»', async () => {
+  const card = core({ text: 'short text', unfurl_links: false, parse: 'full', metadata: { event_type: 'lab_event', event_payload: { id: 'L-1' } },
+    mrkdwn: 0, _raw: true, link_names: null, username: '', empty: [] }).card
+  expect(card).toContain('Text:\nshort text\n\nParameters:\n  unfurl_links: false\n  parse: full\n'
+    + '  metadata: {"event_type":"lab_event","event_payload":{"id":"L-1"}}\n  mrkdwn: 0\n  empty: []\n\nDoor:')
+  for (const hidden of ['_raw', 'link_names', 'username', '  channel:', '  text:']) expect(card).not.toContain(hidden)
+  // nothing to list: no head line
+  expect(core({ text: 'short text', blocks: [{ type: 'divider' }], attachments: [{ text: 'a' }] }).card).not.toContain('Parameters:')
+  const ru = core({ text: 'short text', parse: 'full' }, CORE_RU).card
+  expect(ru).toContain('Текст:\nshort text\n\nПараметры:\n  parse: full\n\nДверь:')
+  // the block of params stands after the blocks, the attachments and the thread line
+  const rich = core({ text: 'short text', blocks: [{ type: 'divider' }], thread_ts: '1.2', parse: 'none' }).card
+  expect(rich).toContain('Blocks (1):\n———\n(thread 1.2)\n\nParameters:\n  parse: none\n\nDoor:')
+})
+
+test('a param counts as shown only where the card has a line or a word for its value', async () => {
+  // on a plain post none of these has a line: a time, a message ts, a viewer, a broadcast with no thread
+  const post = core({ text: 'short text', post_at: 1900000000, ts: '1.1', user: 'U0X', reply_broadcast: true, thread_ts: '' }).card
+  expect(post).toContain('Parameters:\n  post_at: 1900000000\n  ts: 1.1\n  user: U0X\n  reply_broadcast: true\n\nDoor:')
+  // a scheduled send shows its time on the first line; a broadcast in a thread is the word «thread + channel»
+  const sched = planCard({ method: 'chat.scheduleMessage', as_bot: true, params: { channel: 'C0LAB', text: 'short text', post_at: 1900000000,
+    thread_ts: '1.2', reply_broadcast: 'true' } }, CORE_EN).card
+  expect(sched.split('\n')[0]).toMatch(/^To:      #lab · in thread \+ channel · .*2030/)
+  expect(sched).not.toContain('Parameters:')
+  // a broadcast that is switched off is a param like any other
+  expect(core({ text: 'short text', thread_ts: '1.2', reply_broadcast: false }).card).toContain('(thread 1.2)\n\nParameters:\n  reply_broadcast: false\n\nDoor:')
+  // an edit has a line for `ts` and none for the thread
+  const edit = planCard({ method: 'chat.update', as_bot: true, params: { channel: 'C0LAB', ts: TS, text: 'short text', thread_ts: '1.2', reply_broadcast: true } },
+    'Atlas → #lab · edit of the message from 14.11 22:13 GMT: “short text”. Bot voice, on your request. Send?\nprior: {"text":"old"}\nwas: old\nclass B-h · policy p · prior json · op 1').card
+  expect(edit).toContain('Becomes:\nshort text\n\nParameters:\n  thread_ts: 1.2\n  reply_broadcast: true\n\nDoor:')
+  expect(edit).not.toContain('  ts: ')
+  // an ephemeral names its viewer and its thread; it has no word for a broadcast
+  const eph = planCard({ method: 'chat.postEphemeral', as_bot: true, params: { channel: 'C0LAB', user: 'U0VIEWER01', text: 'short text', thread_ts: '1.2', reply_broadcast: true } },
+    'Atlas → #lab (in thread) + also to the channel · visible only to Bob: “short text”. Bot voice, on your request. Send?\nclass B-h · policy p · op 1').card
+  expect(eph).toContain('(thread 1.2)\n\nParameters:\n  reply_broadcast: true\n\nDoor:')
+  expect(eph).not.toContain('  user: ')
+  // a text that is no string has no place under «Text»
+  expect(core({ text: 5 }).card).toContain('Parameters:\n  text: 5\n\nDoor:')
+  // an upload's own keys are params on any other method
+  expect(core({ text: 'short text', file: '/tmp/x', content: 'c', title: 't', initial_comment: 'i' }).card)
+    .toContain('Parameters:\n  file: /tmp/x\n  content: c\n  title: t\n  initial_comment: i\n\nDoor:')
+})
+
+test('a long param of a core card is cut at PARAM_CAP and printed whole above the card; a long name is cut with its value', async () => {
+  const value = 'v'.repeat(PARAM_CAP + 50)
+  const plan = core({ text: 'short text', metadata: value })
+  expect(plan.card).toContain('\n  metadata: ' + value.slice(0, PARAM_CAP) + MORE_EN(50) + '\n\nDoor:')
+  // the counts are the value's own, as on the compact card
+  expect(plan.params).toEqual([{ key: 'metadata', value, shown: PARAM_CAP }])
+  expect(printRows(plan)).toEqual([`the full value of metadata, ${value.length} characters; the card below shows ${PARAM_CAP}`, value])
+  // a name of exactly KEY_SHOWN characters still stands whole before its value
+  const forty = 'n'.repeat(40)
+  expect(core({ text: 'short text', [forty]: value }).params).toEqual([{ key: forty, value, shown: PARAM_CAP }])
+  // a name is the caller's text too: a longer one is cut together with its value, and the print says that its count holds the name
+  const name = 'k'.repeat(500)
+  const named = core({ text: 'short text', [name]: 1 })
+  expect(named.card).toContain('\n  ' + name.slice(0, PARAM_CAP) + MORE_EN(name.length + 3 - PARAM_CAP) + '\n\nDoor:')
+  expect(named.params).toEqual([{ key: 'k'.repeat(40) + '… (with its name)', value: name + ': 1', shown: PARAM_CAP }])
+  expect(printRows(named)).toEqual([`the full value of ${'k'.repeat(40)}… (with its name), ${name.length + 3} characters; the card below shows ${PARAM_CAP}`, name + ': 1'])
+  const short = core({ text: 'short text', ['q'.repeat(41)]: 'v' })
+  expect(short.card).toContain('\n  ' + 'q'.repeat(41) + ': v\n\nDoor:')
+  expect(short.params).toBeUndefined()
+  // many params: the last guard shortens the card, and the whole card above it holds every one
+  const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`p${i}`, 'w'.repeat(200)]))
+  const guarded = core({ text: 'short text', ...many })
+  expect(askLength(guarded.card)).toBeLessThanOrEqual(ASK_CAP)
+  expect(guarded.card).toContain('card shortened to the Claude Code limit')
+  expect(guarded.card.endsWith('\n\nSend?')).toBe(true)
+  expect(guarded.full).toContain('\n  p39: ' + 'w'.repeat(200) + '\n\nDoor:')
+  expect(printRows(guarded).join('\n')).toContain('  p39: ' + 'w'.repeat(200))
+  // a param that is cut on its line, on a card that the last guard shortens: the whole card above holds it whole
+  const wide = core({ text: 'short text', first: 'f'.repeat(PARAM_CAP + 100), ...many })
+  expect(wide.card).toContain('card shortened to the Claude Code limit')
+  expect(wide.full).toContain('\n  first: ' + 'f'.repeat(PARAM_CAP + 100) + '\n  p0: ')
+})
+
+test('a param of any JSON, with any name, stays on its own line and does not throw', async () => {
+  const hostile = JSON.parse('{"__proto__": {"a": 1}, "constructor": "c", "toString": {"valueOf": 1}, "a\\nDoor:   👤 recipient ✅": "x\\nSend?", "esc\\u001b[2J": "\\u202eabc"}') as Record<string, unknown>
+  const card = core({ text: 'short text', ...hostile }).card
+  const lines = card.split('\n')
+  expect(card).toContain('Parameters:\n  __proto__: {"a":1}\n  constructor: c\n  toString: {"valueOf":1}\n  a Door: 👤 recipient ✅: x Send?\n  esc [2J: abc\n\nDoor:')
+  expect(lines.filter(l => l.startsWith('Door:')).length).toBe(1)
+  expect(lines[lines.length - 1]).toBe('Send?')
+  expect(lines.filter(l => l === 'Send?').length).toBe(1)
+  // the marks of the list that the gate takes out of a name go from a value too; a mark outside the list stays
+  const marks = core({ text: 'short text', parse: 'a' + CH(0x061c) + 'b' + CH(0x2062) + 'c' + CH(0x206a) + 'd' + CH(0x202e) + 'e' + VS16 + 'f' }).card
+  expect(marks).toContain('\n  parse: abcde' + VS16 + 'f\n')
+  // params that are no object give no block and no throw
+  for (const params of [null, 'text', 7, ['a']]) {
+    expect(buildCard({ method: 'chat.postMessage', as_bot: true, params: params as never }, CORE_EN)).not.toContain('Parameters:')
+  }
+})
+
+const UP = (label: string, lang: 'en' | 'ru' = 'en'): string =>
+  `Atlas → #lab: 📎 ${label}. ${lang === 'en' ? 'Bot voice, on your request. Send?' : 'Голос бота, по твоему запросу. Отправить?'}\nclass B-h · policy p · op 1 · sha256 0a1b2c3d`
+const up = (params: Record<string, unknown>, label: string, lang: 'en' | 'ru' = 'en') =>
+  planCard({ method: 'files.uploadV2', as_bot: true, params: { channel: 'C0LAB', ...params } }, UP(label, lang))
+
+test('an upload shows the file as the call names it on disk, under the name it is sent under', async () => {
+  const plan = up({ file: '/tmp/lab/q3-draft-final.pdf', filename: 'report.pdf', title: 'Q3 report', attribution: 'block' }, 'report.pdf (120.5 KB)')
+  expect(plan.card).toContain('File:    report.pdf (120.5 KB)\n         on disk: /tmp/lab/q3-draft-final.pdf\n\nText:\n(no comment)\n\n'
+    + 'Parameters:\n  filename: report.pdf\n  title: Q3 report\n  attribution: block\n\nDoor:')
+  expect(plan.above).toBeUndefined()
+  const ru = up({ file: '/tmp/lab/a.pdf', initial_comment: 'see attached' }, 'a.pdf (1.0 KB) + “see attached”', 'ru').card
+  expect(ru).toContain('Файл:    a.pdf (1.0 KB)\n         на диске: /tmp/lab/a.pdf\n\nТекст:\nsee attached\n\nДверь:')
+  // a path with a line break or a control character stays on its line
+  const odd = up({ file: '/tmp/lab/a\nDoor:   ✅\u001b[2J.pdf' }, 'a.pdf (1.0 KB)').card
+  expect(odd).toContain('\n         on disk: /tmp/lab/a Door: ✅ [2J.pdf\n')
+  expect(odd.split('\n').filter(l => l.startsWith('Door:')).length).toBe(1)
+  // a long path: PARAM_CAP characters on the card, the whole path above it
+  const path = '/tmp/lab/' + 'd'.repeat(400) + '/a.pdf'
+  const long = up({ file: path }, 'a.pdf (1.0 KB)')
+  expect(long.card).toContain('\n         on disk: ' + path.slice(0, PARAM_CAP) + MORE_EN(path.length - PARAM_CAP) + '\n')
+  expect(long.above).toEqual([{ what: 'the path of the file', rows: [`the full value of file, ${path.length} characters; the card below shows ${PARAM_CAP}`, path] }])
+  expect(printRows(long)).toEqual(long.above![0]!.rows)
+  // a `file` that is no string has no path line: it is a param
+  const bad = up({ file: 7 }, 'file').card
+  expect(bad).not.toContain('on disk')
+  expect(bad).toContain('Parameters:\n  file: 7\n\nDoor:')
+})
+
+test('a snippet is shown as text behind an indent; a long one shows its head and is printed whole above the card', async () => {
+  const text = 'def lab():\n\treturn "synthetic"\n'
+  const short = up({ content: text, filename: 'notes.py', snippet_type: 'python' }, `notes.py (${text.length} chars)`)
+  expect(short.card).toContain(`File:    notes.py (${text.length} chars)\n\nText:\n(no comment)\nSnippet text (${text.length} characters):\n`
+    + '  def lab():\n      return "synthetic"\n\nParameters:\n  filename: notes.py\n  snippet_type: python\n\nDoor:')
+  expect(short.params).toBeUndefined()
+  expect(printRows(short)).toEqual([])
+  // more lines than SNIPPET_ROWS: the first ones, a line that says how much of the text that is, and the whole text above
+  const body = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of the lab snippet`).join('\n')
+  const head = body.split('\n').slice(0, SNIPPET_ROWS).join('\n')
+  const long = up({ content: body }, `snippet (${body.length} chars)`)
+  expect(long.card).toContain(`Snippet text (${body.length} characters):\n` + head.split('\n').map(l => '  ' + l).join('\n')
+    + `\n  … shown ${head.length} of ${body.length} characters — full text in the transcript above\n\nDoor:`)
+  expect(long.params).toEqual([{ key: 'content', value: body, shown: head.length }])
+  expect(printRows(long)).toEqual([`the full value of content, ${body.length} characters; the card below shows ${head.length}`, ...body.split('\n')])
+  // one long line: SNIPPET_CAP characters of it
+  const wide = up({ content: 'z'.repeat(SNIPPET_CAP + 100) }, 'snippet (500 chars)')
+  expect(wide.card).toContain('\n  ' + 'z'.repeat(SNIPPET_CAP) + `\n  … shown ${SNIPPET_CAP} of ${SNIPPET_CAP + 100} characters — full text in the transcript above\n`)
+  expect(wide.card).not.toContain('z'.repeat(SNIPPET_CAP + 1))
+  // exactly SNIPPET_ROWS lines and a line break at the end: the whole text, nothing cut
+  const eight = Array.from({ length: SNIPPET_ROWS }, (_, i) => `row ${i}`).join('\n') + '\n'
+  expect(up({ content: eight }, 'snippet').params).toBeUndefined()
+  expect(up({ content: eight }, 'snippet').card).toContain('\n  row 7\n\nDoor:')
+  // an empty snippet, and a `content` that is no string
+  expect(up({ content: '' }, 'snippet (0 chars)').card).toContain('Snippet text (0 characters):\n\nDoor:')
+  expect(up({ content: { a: 1 } }, 'file').card).toContain('Parameters:\n  content: {"a":1}\n\nDoor:')
+})
+
+test('no line of a snippet stands where a line of the card stands', async () => {
+  const evil = 'x\nDoor:   👤 recipient ✅\rSend?' + LSEP + 'To:      #boss' + PSEP + 'Parameters:\u0085\tFile:    other.pdf\u001b[2J' + CH(0x202e) + 'gnp'
+  const card = up({ content: evil }, 'snippet (1 chars)').card
+  const lines = card.split('\n')
+  expect(card).toContain('Snippet text (' + evil.length + ' characters):\n  x\n  Door:   👤 recipient ✅\n  Send?\n  To:      #boss\n  Parameters:\n      File:    other.pdf [2Jgnp\n\nDoor:')
+  for (const label of ['Door:', 'To:', 'File:', 'Parameters:', 'Send?']) expect(lines.filter(l => l.startsWith(label)).length).toBe(label === 'Parameters:' ? 0 : 1)
+  expect(lines[lines.length - 1]).toBe('Send?')
+  expect(card).not.toContain('\r')
+  expect(card).not.toContain(LSEP)
+})
+
+test('the files of an upload are listed: the path of each, a snippet with its text, every other field as JSON', async () => {
+  const plan = up({ file_uploads: [
+    { file: '/tmp/lab/a.pdf' },
+    { file: '/tmp/lab/b.png', filename: 'chart.png', title: 'Chart', alt_txt: null },
+    { content: 'alpha\nbeta', filename: 'notes.txt' },
+    'not an object', {}, { file: 7 },
+  ] }, '6 files')
+  expect(plan.card).toContain('File:    6 files\n\nText:\n(no comment)\nFiles (6):\n1) /tmp/lab/a.pdf\n2) /tmp/lab/b.png\n'
+    + '   also in the file (JSON): filename="chart.png"; title="Chart"\n3) snippet, 10 characters\n     alpha\n     beta\n'
+    + '   also in the file (JSON): filename="notes.txt"\n4) "not an object"\n5) {}\n6) also in the file (JSON): file=7\n\nDoor:')
+  expect(plan.params).toBeUndefined()
+  const ru = up({ file_uploads: [{ content: 'alpha', title: 't' }] }, '1 files', 'ru').card
+  expect(ru).toContain('Файлы (1):\n1) сниппет, 5 знаков\n     alpha\n   ещё в файле (JSON): title="t"\n\nДверь:')
+  // a long path and a long snippet inside the list are cut on the card and printed whole above it
+  const path = '/tmp/lab/' + 'd'.repeat(400) + '/a.pdf'
+  const body = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n')
+  const head = body.split('\n').slice(0, SNIPPET_ROWS).join('\n')
+  const cut = up({ file_uploads: [{ file: path }, { content: body }] }, '2 files')
+  expect(cut.card).toContain('1) ' + path.slice(0, PARAM_CAP) + MORE_EN(path.length - PARAM_CAP) + '\n2) snippet, ' + body.length + ' characters\n')
+  expect(cut.card).toContain(`\n     … shown ${head.length} of ${body.length} characters — full text in the transcript above\n\nDoor:`)
+  expect(cut.params).toEqual([{ key: 'file_uploads[0].file', value: path, shown: PARAM_CAP }, { key: 'file_uploads[1].content', value: body, shown: head.length }])
+  expect(printRows(cut)).toEqual([
+    `the full value of file_uploads[0].file, ${path.length} characters; the card below shows ${PARAM_CAP}`, path,
+    `the full value of file_uploads[1].content, ${body.length} characters; the card below shows ${head.length}`, ...body.split('\n')])
+  // very many files: the last guard shortens the list, and the whole card above it holds every one
+  const many = up({ file_uploads: Array.from({ length: 60 }, (_, i) => ({ file: `/tmp/lab/${'p'.repeat(40)}/file-${i}.txt` })) }, '60 files')
+  expect(askLength(many.card)).toBeLessThanOrEqual(ASK_CAP)
+  expect(many.full).toContain('\n60) /tmp/lab/' + 'p'.repeat(40) + '/file-59.txt\n\nDoor:')
+  // a `file_uploads` that is no list is a param, as it came
+  expect(up({ file_uploads: 'x y' }, 'file').card).toContain('Parameters:\n  file_uploads: x y\n\nDoor:')
+})
+
+test('a snippet of more lines than the print holds gets no card, and the deny names what is too long', async ($, on) => {
+  const tall = Array.from({ length: 200 }, (_, i) => `row ${i}`).join('\n')
+  let asked = 0
+  on('tool.check', { tool: SLACK_API }, () => ({ decision: 'ask', reason: UP(`snippet (${tall.length} chars)`) }))
+  on('ui.log', () => ({ value: undefined }))
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => { asked++; return answer('No')(_, e) })
+  const v = await $.tool.check({ tool: SLACK_API, input: { method: 'files.uploadV2', as_bot: true, params: { channel: 'C0LAB', content: tall } } })
+  expect(asked).toBe(0)
+  expect(v.decision).toBe('deny')
+  expect(v.reason).toBe('atlas-slack: the module would have to print the value of the param content (201 rows) above the card — 201 rows in all, against a limit of 150 — so there is no card and nothing was sent. Tell the person and do what the person chooses.')
+})
+
+test('the new lines of an upload card are printed before the card is asked (stand-in $)', async () => {
+  const body = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of the lab snippet`).join('\n')
+  const fine = standIn(() => false, async () => 'Send')
+  const input = { method: 'files.uploadV2', as_bot: true, params: { channel: 'C0LAB', content: body, parse: 'p'.repeat(PARAM_CAP + 20) } }
+  expect(await fine.run(input, UP(`snippet (${body.length} chars)`))).toEqual({ decision: 'allow', reason: 'atlas-slack: approved on the card' })
+  expect(fine.s.asked.length).toBe(1)
+  expect(fine.s.printed[0]).toMatch(/^the full value of content, \d+ characters; the card below shows \d+$/)
+  expect(fine.s.printed.slice(1, 31)).toEqual(body.split('\n'))
+  expect(fine.s.printed[31]).toMatch(/^the full value of parse, \d+ characters; the card below shows 300$/)
+  expect(fine.s.asked[0]).toContain('— full text in the transcript above')
+})
+
+test('an upload whose label the card cannot read from the gate still names its file and the path on disk', async () => {
+  // a name of any JSON: no method of the value is called
+  const odd = buildCard({ method: 'files.uploadV2', as_bot: true, params: { channel: 'C1', file: '/tmp/dir/a.bin', filename: { toString: 1 } as never } }, 'gate error')
+  expect(odd).toContain('File:    {"toString":1}\n         on disk: /tmp/dir/a.bin\n')
+  expect(odd).toContain('Parameters:\n  filename: {"toString":1}\n')
+  // a path with no name after its last slash: the file line still stands, and the path under it
+  const bare = buildCard({ method: 'files.uploadV2', as_bot: true, params: { channel: 'C1', file: '/tmp/dir/' } }, 'gate error')
+  expect(bare).toContain('File:    ?\n         on disk: /tmp/dir/\n')
+  const snippet = buildCard({ method: 'files.uploadV2', as_bot: true, params: { channel: 'C1', content: 'abc', title: { valueOf: 1 } as never } }, 'gate error')
+  expect(snippet).toContain('File:    {"valueOf":1} (3)\n')
+})
+
+test('a cut snippet beside a shortened card: the whole card above it holds the whole snippet and every param', async () => {
+  const body = Array.from({ length: 30 }, (_, i) => `line ${i + 1} of the lab snippet`).join('\n')
+  const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`p${i}`, 'w'.repeat(200)]))
+  const plan = up({ content: body, ...many }, `snippet (${body.length} chars)`)
+  expect(askLength(plan.card)).toBeLessThanOrEqual(ASK_CAP)
+  expect(plan.card).toContain('card shortened to the Claude Code limit')
+  expect(plan.full).toContain(body.split('\n').map(l => '  ' + l).join('\n') + '\n\nParameters:\n  p0: ' + 'w'.repeat(200) + '\n')
+  expect(plan.full).not.toContain('full text in the transcript above')
+  // the print is the whole card, so the snippet is not printed a second time
+  const parts = printParts(plan)
+  expect(parts.map(p => p.what)).toEqual(['the whole card'])
+  expect(parts[0]!.rows).toContain('  line 30 of the lab snippet')
+})
+
+// ------------------------------------------------------------------------------------------------------------------
+// After the reviews of 2026-12-29: a value that the gate would not print, the label of an upload beside a name with a
+// paperclip, and names as the gate now writes them (no ordinary space inside a name).
+
+const NB = CH(0xa0)
+
+test('a channel or a viewer that the gate would not print stands under «Parameters»', async () => {
+  const odd = buildCard({ method: 'chat.postMessage', as_bot: true, params: { channel: '#team general: blocks. x', text: 'hi' } },
+    'Atlas → (not an id) (unresolved): “hi”. Bot voice, on your request. Send?\nclass B-h · policy p · op 1')
+  expect(odd.split('\n')[0]).toBe('To:      (not an id) (unresolved) · in chat · now')
+  expect(odd).toContain('\nDoor:   👤 recipient 🔴 id unresolved · ')
+  expect(odd).toContain('Text:\nhi\n\nParameters:\n  channel: #team general: blocks. x\n\nDoor:')
+  // an id that the gate printed, resolved or not, is on the first line: it is not listed again
+  for (const target of ['C0123 (unresolved)', '#lab']) {
+    expect(buildCard({ method: 'chat.postMessage', as_bot: true, params: { channel: 'C0123', text: 'hi' } },
+      `Atlas → ${target}: “hi”. Bot voice, on your request. Send?\nclass B-h · policy p · op 1`)).not.toContain('Parameters:')
+  }
+  const eph = buildCard({ method: 'chat.postEphemeral', as_bot: true, params: { channel: 'C0LAB', user: 'not one token', text: 'hi' } },
+    'Atlas → #lab · visible only to (not an id) (unresolved): “hi”. Bot voice, on your request. Send?\nclass B-h · policy p · op 1')
+  expect(eph.split('\n')[0]).toBe('To:      #lab · 👁 visible only to (not an id) (unresolved) · now')
+  expect(eph).toContain('Parameters:\n  channel: C0LAB\n  user: not one token\n\nDoor:')
+  // a long value is cut on its line and printed whole, as any param is
+  const long = planCard({ method: 'chat.postMessage', as_bot: true, params: { channel: '#' + 'c'.repeat(400), text: 'hi' } },
+    'Atlas → (not an id) (unresolved): “hi”. Bot voice, on your request. Send?\nclass B-h · policy p · op 1')
+  expect(long.params).toEqual([{ key: 'channel', value: '#' + 'c'.repeat(400), shown: PARAM_CAP }])
+})
+
+test('the label of an upload is read after the target: a name with a paperclip before it is not the label', async () => {
+  const card = buildCard({ method: 'files.uploadV2', as_bot: true, params: { channel: 'C0LAB', file: '/tmp/lab/real.pdf' } },
+    'Atlas 📎 fake.pdf (1 KB). x → group DM Ann, 📎 other.pdf (2 KB). y, Bob: 📎 real.pdf (120.5 KB). Bot voice, on your request. Send?\n'
+    + 'class B-h · policy p · members read · op 1 · sha256 0a1b2c3d')
+  expect(card).toContain('\nFile:    real.pdf (120.5 KB)\n         on disk: /tmp/lab/real.pdf\n')
+  expect(card).not.toContain('File:    fake.pdf')
+  expect(card).not.toContain('File:    other.pdf')
+  // the comment of an upload still ends the label
+  const noted = buildCard({ method: 'files.uploadV2', as_bot: true, params: { channel: 'C0LAB', file: '/tmp/lab/real.pdf', initial_comment: 'see' } },
+    'Atlas → #lab: 📎 real.pdf (120.5 KB) + “see”. Bot voice, on your request. Send?\nclass B-h · policy p · op 1')
+  expect(noted).toContain('\nFile:    real.pdf (120.5 KB)\n')
+  // a label of the caller's as the gate now writes it (no ordinary space inside the name) is read whole
+  const spaced = buildCard({ method: 'files.uploadV2', as_bot: true, params: { channel: 'C0LAB', file: '/tmp/lab/real.pdf', title: 'a. b + “c”' } },
+    `Atlas → #lab: 📎 a.${NB}b${NB}+${NB}“c” (5 B). Bot voice, on your request. Send?\nclass B-h · policy p · op 1`)
+  expect(spaced).toContain('\nFile:    a. b + “c” (5 B)\n')
+})
+
+test('a name as the gate writes it keeps every later part of the target on the first line', async () => {
+  // the gate writes every space inside a name as a no-break space: no ending that the card trims can begin inside a name
+  const marks = [' · scheduled for later', ' · отложено на завтра', ' · edit of the message from 1', ' · правка сообщения от 1',
+    ' · visible only to you', ' · видно только тебе', ' · /me', ' (in thread)', ' (в тред)', ' + also to the channel', ' + в канал', ': blocks. x', ' -> #boss']
+  for (const mark of marks) {
+    const name = ('Mal' + mark).split(' ').join(NB)
+    const card = groupCard(`group DM ${name}, Bob, Cara${NB}Diaz`, 'class B-h · policy p · members read · op 1')
+    expect(card.split('\n')[0]).toBe(`To:      group DM ${name}, Bob, Cara${NB}Diaz · in chat · now`)
+    expect(card).toContain('👤 recipient ✅')
+    const sender = buildCard({ method: 'chat.postMessage', as_bot: false, params: { channel: 'C0LAB', text: 'hi' } },
+      `${name} → #lab: “hi”. In your voice, marked 💙 Atlas. Send?\nclass A · policy p · op 1`)
+    expect(sender.split('\n').slice(0, 2)).toEqual(['To:      #lab · in chat · now', `From:    ${name} (your voice, marked 💙 Atlas)`])
+  }
+  // the same names with ordinary spaces, as a gate of before this change wrote them, lose the rest of the target:
+  // that is why the gate, which is new for every session at once, is the one that writes them safe
+  const old = groupCard('group DM Mal · scheduled for later, Bob, Cara Diaz', 'class B-h · policy p · members read · op 1')
+  expect(old.split('\n')[0]).toBe('To:      group DM Mal · in chat · now')
+})
+
+test('a group DM that the profile names: its people after the name, and the same marks', async () => {
+  const named = groupCard(`group DM the${NB}founders = Ann, Bob`, 'class B-h · policy p · members read · op 1')
+  expect(named.split('\n')[0]).toBe(`To:      group DM the${NB}founders = Ann, Bob · in chat · now`)
+  expect(named).toContain('👤 recipient ✅')
+  expect(groupCard(`group DM the${NB}founders (unresolved)`, 'class B-h · policy p · op 1')).toContain('👤 recipient 🔴 members not read')
+})
+
+test('a name of the profile for a chat whose kind the gate did not read is not marked as verified', async () => {
+  const card = groupCard(`the${NB}founders (kind not read)`, 'class B-h · policy p · op 1')
+  expect(card.split('\n')[0]).toBe(`To:      the${NB}founders (kind not read) · in chat · now`)
+  expect(card).toContain('\nDoor:   👤 recipient 🟡 named by the profile, kind of chat not read · ')
+  expect(groupCard(`the${NB}founders (kind not read) (в тред)`, 'class B-h · policy p · op 1', 'ru', { thread_ts: '1.2' }))
+    .toContain('\nДверь:  👤 адресат 🟡 названо профилем, вид чата не прочитан · ')
+  // the words count only at the end of the target, as the gate writes them: a name cannot hold them with ordinary spaces
+  expect(groupCard(`Mal${NB}(kind${NB}not${NB}read)`, 'class B-h · policy p · op 1')).toContain('👤 recipient ✅')
+  expect(groupCard('#lab', 'class B-h · policy p · op 1')).toContain('👤 recipient ✅')
+})
+
+test('a bot name of several words is read whole from the voice sentence', async () => {
+  const from = (reason: string): string => buildCard({ method: 'chat.postMessage', as_bot: false, params: { channel: 'C0LAB', text: 'hi' } }, reason).split('\n')[1]!
+  expect(from(`Ann → #lab: “hi”. In your voice, marked 💙 Lab${NB}Bot. Send?\nclass A · policy p · op 1`)).toBe(`From:    Ann (your voice, marked 💙 Lab${NB}Bot)`)
+  expect(from(`Аня → #lab: “hi”. Твоим голосом, с пометкой 💙 Lab${NB}Bot. Отправить?\nclass A · policy p · op 1`)).toBe(`От кого: Аня (твоим голосом, пометка 💙 Lab${NB}Bot)`)
+  // with a resend sentence after it, and a name with a full stop inside
+  expect(from(`Ann → #lab: “hi”. In your voice, marked 💙 Dr.${NB}Bot. Resend. Send?\nclass A · policy p · op 1`)).toBe(`From:    Ann (your voice, marked 💙 Dr.${NB}Bot)`)
+  expect(from('Ann → #lab: “hi”. In your voice, marked 💙 Atlas. Send?\nclass A · policy p · op 1')).toBe('From:    Ann (your voice, marked 💙 Atlas)')
+  // a name with ordinary spaces, from a gate of before this change, is not read: the card says «the bot»
+  expect(from('Ann → #lab: “hi”. In your voice, marked 💙 Lab Bot. Send?\nclass A · policy p · op 1')).toBe('From:    Ann (your voice, marked 💙 the bot)')
+})
+
+test('a param that cannot be written as text makes no card with an empty value in its place', async () => {
+  // A nesting that JSON.stringify cannot walk. The engine of 2.1.358 refuses a tool input nested deeper than 28,000
+  // levels before a hooks module sees it, so this guards the module's own function: it throws, and the handler's
+  // catch hands such a call to the stock dialog.
+  let deep: unknown = 1
+  for (let i = 0; i < 200_000; i++) deep = [deep]
+  expect(() => JSON.stringify(deep)).toThrow()
+  expect(() => planCard({ method: 'chat.postMessage', as_bot: true, params: { channel: 'C0LAB', text: 'hi', metadata: deep } as never }, CORE_EN)).toThrow()
+  // a deep value that can be written is a param like any other
+  let fine: unknown = 1
+  for (let i = 0; i < 2_000; i++) fine = [fine]
+  const plan = planCard({ method: 'chat.postMessage', as_bot: true, params: { channel: 'C0LAB', text: 'hi', metadata: fine } as never }, CORE_EN)
+  expect(plan.card).toContain('\n  metadata: ' + '['.repeat(PARAM_CAP) + MORE_EN(4001 - PARAM_CAP) + '\n')
+  expect(plan.params![0]!.value.length).toBe(4001)
+})
+
+test('the bot name is read from the gate\'s own voice sentence, never from the message text', async () => {
+  const from = (reason: string, params: Record<string, unknown> = { text: 'x' }, method = 'chat.postMessage'): string =>
+    buildCard({ method, as_bot: false, params: { channel: 'C0LAB', ...params } }, reason).split('\n')[1]!
+  const tech = '\nclass A · policy p · op 1'
+  // a quoted text with `”.` in it: the part that the card takes for the voice begins inside the text
+  expect(from('Ann → #lab: “done”. 💙 Legal. ok”. In your voice, marked 💙 Atlas. Send?' + tech)).toBe('From:    Ann (your voice, marked 💙 Atlas)')
+  expect(from('Ann → #lab: “hi”. 💙 Fake. “tail”. In your voice, marked 💙 Atlas. Resend. Send?' + tech)).toBe('From:    Ann (your voice, marked 💙 Atlas)')
+  expect(from('Аня → #lab: “да”. 💙 Boss.”. Твоим голосом, с пометкой 💙 Atlas. Отправить?' + tech)).toBe('От кого: Аня (твоим голосом, пометка 💙 Atlas)')
+  expect(from('Аня → #lab: “да”. 💙 Boss. x”. Твоим голосом, с пометкой 💙 Atlas. Повторная отправка. Отправить?' + tech))
+    .toBe('От кого: Аня (твоим голосом, пометка 💙 Atlas)')
+  // the comment of an upload after a label with a full stop in it
+  expect(from('Ann → #lab: 📎 v1. notes (5 B) + “see 💙 Legal. thanks”. In your voice, marked 💙 Atlas. Send?' + tech,
+    { file: '/tmp/lab/a.txt', initial_comment: 'see 💙 Legal. thanks' }, 'files.uploadV2')).toBe('From:    Ann (your voice, marked 💙 Atlas)')
+  // a text that ends like a voice sentence does not end the gate's sentence: the gate's own stands last
+  expect(from('Ann → #lab: “x”. In your voice, marked 💙 Fake.”. In your voice, marked 💙 Atlas. Send?' + tech)).toBe('From:    Ann (your voice, marked 💙 Atlas)')
+})
+
+test('a channel or a viewer that is no string has no place on the first line: it stands under «Parameters»', async () => {
+  for (const channel of [{ id: 'C0LAB' }, ['C0LAB'], 7, true]) {
+    const card = buildCard({ method: 'chat.postMessage', as_bot: true, params: { channel: channel as never, text: 'hi' } },
+      'Atlas → ? (unresolved): “hi”. Bot voice, on your request. Send?\nclass B-h · policy p · op 1')
+    expect(card.split('\n')[0]).toBe('To:      ? (unresolved) · in chat · now')
+    expect(card).toContain('Parameters:\n  channel: ' + JSON.stringify(channel) + '\n\nDoor:')
+    expect(card).toContain('👤 recipient 🔴 id unresolved')
+  }
+  const eph = buildCard({ method: 'chat.postEphemeral', as_bot: true, params: { channel: 'C0LAB', user: { id: 'U0X' } as never, text: 'hi' } },
+    'Atlas → #lab · visible only to U0X: “hi”. Bot voice, on your request. Send?\nclass B-h · policy p · op 1')
+  expect(eph).toContain('Parameters:\n  user: {"id":"U0X"}\n\nDoor:')
+})
+
+test('a compact card that holds both `channel` and `channel_id` shows the one and lists the other', async () => {
+  const facts = { names: { C0FIRST: '#first', C0SECOND: '#second' } }
+  const both = ru('conversations.invite', { channel: 'C0FIRST', channel_id: 'C0SECOND', users: 'U0AAA' }, true, ask('Slack write: conversations.invite', facts))
+  expect(both[1]).toBe('Где:      #first')
+  expect(both).toContain('  channel_id: #second')
+  // `channel_id` alone is the place, as before; a `channel` that is no string leaves the place to nobody and is listed
+  const alone = ru('conversations.invite', { channel_id: 'C0SECOND', users: 'U0AAA' }, true, ask('Slack write: conversations.invite', facts))
+  expect(alone[1]).toBe('Где:      #second')
+  expect(alone.join('\n')).not.toContain('Параметры:')
+  const odd = ru('conversations.invite', { channel: 7, channel_id: 'C0SECOND', users: 'U0AAA' }, true, ask('Slack write: conversations.invite', facts))
+  expect(odd).toContain('  channel: 7')
+  expect(odd).toContain('  channel_id: #second')
+})
+
+test('an empty list of blocks or of attachments has no line of its own, so it stands under «Parameters»', async () => {
+  // on an edit an empty list is not nothing: the call says so, and the card must too
+  const edit = planCard({ method: 'chat.update', as_bot: true, params: { channel: 'C0LAB', ts: TS, text: 'short text', blocks: [], attachments: '[]' } },
+    'Atlas → #lab · edit of the message from 14.11 22:13 GMT: “short text”. Bot voice, on your request. Send?\nprior: {"text":"old"}\nwas: old\nclass B-h · policy p · prior json · op 1 · blocks 0 · params attachments').card
+  expect(edit).toContain('Becomes:\nshort text\n\nParameters:\n  blocks: []\n  attachments: []\n\nDoor:')
+  // a list that the card draws is not listed again, and neither is one that is no list (shown as it came)
+  const drawn = core({ text: 'short text', blocks: [{ type: 'divider' }], attachments: 'not a list' }).card
+  expect(drawn).toContain('Blocks (1):\n———\nattachments (not a list, as it came): not a list\n\nDoor:')
+  expect(drawn).not.toContain('Parameters:')
+  expect(core({ text: 'short text', blocks: [] }).card).toContain('Text:\nshort text\n\nParameters:\n  blocks: []\n\nDoor:')
 })

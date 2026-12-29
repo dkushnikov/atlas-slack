@@ -18,7 +18,8 @@
  * for an edit «Было / Станет» (the prior text comes from the gate's `prior:` line, or from its `было:` line where the
  * gate writes no `prior:` line; the door read it, the agent does not claim it), for an upload the file and its comment,
  * for an ephemeral the one viewer —
- * then one line of the door's own checks (icon · name · mark), one line of what the
+ * then one line of the door's own checks (icon · name · mark; for a target that reads `group DM …` the recipient mark
+ * is green only where the gate says on its technical line that it read the members, `TECH_MEMBERS`), one line of what the
  * context declared it checked (shown, not judged — A2) and one of what it did not.
  * Marks: ✅ verified · 🟡 declared / skipped / built-in policy · 🔴 missing, not
  * found, mismatch. No comm / op ids: they live in the journal and the result line.
@@ -69,13 +70,17 @@
  * line, params). A compact card cuts a long param at `PARAM_CAP` and says how much it left out.
  *
  * What a card cuts, the module prints whole into the transcript first (`printRows`, `$.ui.log`, one call per
- * line), then shows the card: the message text, a line cut at `PARAM_CAP` (a param of a compact card, the JSON
- * of a block the card has no words for, the fields of a block or an attachment that its words do not carry),
- * the whole card where the last guard shortened it, and three things that the head of a card cuts (`above`):
- * the people of a call past `NAMES_SHOWN`, the prior text of an edit past `WAS_CAP`, and the message behind a
- * delete past `QUOTE_CAP`. The message behind a reaction or a pin is not printed: the card says how much of it
- * it shows. A core card renders the `blocks` and the `attachments` of the call in words (`blocksText`,
- * `attachmentsText`); what it still leaves out is in KNOWN_ISSUES.md, CARD-004. Where the module cannot keep
+ * line), then shows the card: the message text, a line cut at `PARAM_CAP` (a param of either card, the JSON
+ * of a block the card has no words for, the fields of a block or an attachment that its words do not carry, a path
+ * or another field of a file of `file_uploads`), the text of a snippet that the card cuts at `SNIPPET_CAP` or
+ * `SNIPPET_ROWS`, the whole card where the last guard shortened it, and four things that the head of a card cuts
+ * (`above`): the people of a call past `NAMES_SHOWN`, the prior text of an edit past `WAS_CAP`, the message behind a
+ * delete past `QUOTE_CAP`, and the path of an upload past `PARAM_CAP`. The message behind a reaction or a pin is not
+ * printed: the card says how much of it it shows. A core card renders the `blocks` and the `attachments` of the call in words (`blocksText`,
+ * `attachmentsText`). It shows what an upload holds: the path of the file as the call names it on disk, the text of a
+ * snippet (`snippetLines`: its head on the card, the whole text printed first where the card cuts it) and each file of
+ * `file_uploads` (`uploadsText`). Every param of the call that no line of the card shows stands under «Parameters»
+ * (`paramLine`), as on the compact card. What a card still does not show is in KNOWN_ISSUES.md, CARD-004. Where the module cannot keep
  * its print, it shows no card and denies the call with a reason that names the cause: even the shortest card
  * runs over the limit, the print needs more than `MAX_PRINT_ROWS` rows, or a `$.ui.log` call of the print
  * threw. (Under 2.1.358 `$.ui.log` returns even where a hook on `ui.log` fails, so such a failure does not
@@ -146,6 +151,10 @@ const L: Record<Lang, Record<string, string>> = {
     fullQuoteHeadFirst: 'сообщение: первые {y} знаков, которые прочитала дверь (сообщение длиннее); на карточке ниже показано {x}',
     fullPeopleHead: 'все люди вызова, {y}; на карточке ниже названо {x}',
     door: 'Дверь:  ', addressee: '👤 адресат', unresolved: 'id не распознан', voice: '🎙 голос', bot: 'бот', person: '{sender} + 💙',
+    membersUnread: 'состав не прочитан', declaredDiffer: 'объявленные люди не совпали с составом по id', namedUnread: 'названо без чтения состава',
+    namedByProfile: 'названо профилем, вид чата не прочитан',
+    onDisk: 'на диске: ', snippet: 'Текст сниппета ({n} знаков):', files: 'Файлы ({n}):', fileSnippet: 'сниппет, {n} знаков',
+    fileRest: 'ещё в файле (JSON): {rest}', partPath: 'путь файла', longKey: '{key}… (вместе с именем)',
     binding: '🔏 привязка', journal: '📓 журнал', policy: '📜 политика', builtin: 'встроенная строгая', cicero: '🎯 Cicero', resend: '🔁 повтор',
     waived: '🧾 проверки', waivedWhy: 'сняты политикой (у адресата нет читателя-человека)',
     declared: 'Контекст проверил:  ', nothing: 'ничего не заявлено', missing: 'Не проверено:       ',
@@ -213,6 +222,10 @@ const L: Record<Lang, Record<string, string>> = {
     fullQuoteHeadFirst: 'the message: the first {y} characters, which the door read (the message is longer); the card below shows {x}',
     fullPeopleHead: 'all the people of the call, {y}; the card below names {x}',
     door: 'Door:   ', addressee: '👤 recipient', unresolved: 'id unresolved', voice: '🎙 voice', bot: 'bot', person: '{sender} + 💙',
+    membersUnread: 'members not read', declaredDiffer: 'the declared people do not match the members by id', namedUnread: 'named without a read of the members',
+    namedByProfile: 'named by the profile, kind of chat not read',
+    onDisk: 'on disk: ', snippet: 'Snippet text ({n} characters):', files: 'Files ({n}):', fileSnippet: 'snippet, {n} characters',
+    fileRest: 'also in the file (JSON): {rest}', partPath: 'the path of the file', longKey: '{key}… (with its name)',
     binding: '🔏 binding', journal: '📓 journal', policy: '📜 policy', builtin: 'built-in strict', cicero: '🎯 Cicero', resend: '🔁 resend',
     waived: '🧾 checks', waivedWhy: 'waived by policy (no human reader)',
     declared: 'Context checked:  ', nothing: 'nothing declared', missing: 'Not checked:      ',
@@ -304,6 +317,21 @@ const WAS_RE = /^(?:было|was):(?: (.*))?$/
 // writes it for every edit, so the line above `was:` is then the gate's own and never a line of the message text.
 const PRIOR_RE = /^prior: (\{.*\})$/s
 const TECH_PRIOR = 'prior json'
+// `members read` or `members differ` in the next place of the technical line (gate.py TECH_MEMBERS, TECH_MEMBERS_DIFFER):
+// the people of a group DM in the sentence are its members, as the gate read them from Slack for this prompt, and
+// `members differ` says that, by user id, the call's own list of people is not those members (an entry that is no user
+// id cannot be compared, and counts). A place, as for TECH_PRIOR. Without the token the card does not take the people
+// of a target that reads `group DM …` as read by the door: a gate of before the token named them from the call's own
+// list. The card knows a group DM only by those words of the gate. Beside a gate of before the token, a chat that the
+// profile names itself stands under that name alone, and is marked as any named channel is (this gate writes
+// `KIND_UNREAD` after such a name where it could not read what kind of chat it is: below).
+const TECH_MEMBERS = 'members read'
+const TECH_MEMBERS_DIFFER = 'members differ'
+const GROUP_DM = /^group DM /
+// The gate's words after a name of the profile's own for a chat whose kind it could not read (names.py KIND_UNREAD):
+// the chat may be a group DM, and nobody read its members. The words stand at the end of the target, with ordinary
+// spaces; a name cannot hold them, because the gate writes no ordinary space inside a name.
+const KIND_UNREAD = / \(kind not read\)$/
 
 // Content checks a send to others is expected to declare; absent ones are listed as not done. A ledger
 // audit (`cicero`) is expected only where the profile has a ledger (the gate then prints a ledger line);
@@ -319,14 +347,18 @@ function fmt(s: string, vars: Record<string, string | number>): string {
   return s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''))
 }
 
-/** A line that a card cut at `PARAM_CAP`: its key, its whole value as the card's line writes it, and how many
- *  characters (`.length`) of that value the card shows. On a compact card it is a param. On a core card it is the
- *  JSON of a block the card has no words for (`blocks[2]`), or the fields of a block or an attachment that its
- *  words do not carry (`blocks[2]: other fields`). */
+/** Something that a card cut and the module prints whole: its key, its whole value, and how many characters
+ *  (`.length`) of that value the card shows. A line cut at `PARAM_CAP`, with its value as the card's line writes it:
+ *  a param (of a compact card; of a core card under «Parameters», where a name past `KEY_SHOWN` is part of the
+ *  value), the JSON of a block the card has no words for (`blocks[2]`), the fields of a block or an attachment that
+ *  its words do not carry (`blocks[2]: other fields`), a path or the other fields of a file of `file_uploads`. Or the
+ *  text of a snippet as it came, with its line breaks, where the card shows only its head (`content`,
+ *  `file_uploads[1].content`). */
 export type CutParam = { key: string; value: string; shown: number }
 
 /** Something that the head of a card cuts and the module prints whole above the card: the people of a call past
- *  `NAMES_SHOWN`, the prior text of an edit past `WAS_CAP`, the message behind a delete past `QUOTE_CAP`. `what`
+ *  `NAMES_SHOWN`, the prior text of an edit past `WAS_CAP`, the message behind a delete past `QUOTE_CAP`, the path of
+ *  an upload past `PARAM_CAP`. `what`
  *  names it in the deny of a print that is too long; `rows` are the rows of the print, its head row first. `held`
  *  marks a text that stands in Slack already (the prior text, the message of a delete): no change to the call makes
  *  its print shorter, and the deny of a print that is too long says so. The last guard never cuts a head line, so
@@ -562,7 +594,12 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
   const t = L[lang]
   const asBot = Boolean(input.as_bot)
   const sender = m?.[1] ?? (asBot ? t.defaultBot : t.defaultSender)
-  const botName = /💙 (\S+?)\.?$/.exec(m?.[3] ?? '')?.[1] ?? t.defaultBot!
+  // The bot's name after the mark in the gate's own voice sentence: the last thing before the question, or before
+  // the gate's «Resend.» sentence. The pattern is held to that end, because the part of the sentence that the card
+  // takes for the voice can begin inside the message text (a quoted text with `”.` in it): a mark in the text is not
+  // the gate's. The gate writes no ordinary space inside a name, so a name of several words is read whole; a name
+  // with ordinary spaces from a gate of before that is not read, and the card says «the bot».
+  const botName = /💙 ([^ \n]+?)\.(?: (?:Resend|Повторная отправка)\.)?$/.exec(m?.[3] ?? '')?.[1] ?? t.defaultBot!
   // without the gate's sentence the values come from the call: one line each, whatever they hold
   const targetRaw = m?.[2] ?? oneLine(plain(input.params?.channel ?? '?'))
   const unresolved = /\(unresolved\)/.test(targetRaw) || !m
@@ -596,7 +633,9 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
   ]
   const richLines = rich(PARAM_CAP, cutLines)
   const noText = upload ? t.noComment! : richLines.length ? '' : fmt(t.noText!, { n: 0 })
-  const fileLine = upload ? oneLine(fileText(input.params ?? {}, targetRaw, m?.[0] ?? first)) : null
+  // the gate's label stands after the target: a name before it that holds a paperclip is not the label
+  const afterTarget = m ? first.slice(m[1]!.length + ' → '.length + m[2]!.length) : first
+  const fileLine = upload ? (oneLine(fileText(input.params ?? {}, targetRaw, afterTarget)) || '?') : null
 
   const checks = input.provenance?.checks ?? {}
   // Read the gate's trailer from the end: technical line, then intention?, ledger?, ⚠ policy?, checks?;
@@ -614,6 +653,9 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
   // `prior json` right after the policy (and the waiver): this gate writes a `prior:` line above every `was:` line.
   // A position too, for the same reason: every caller-supplied value of the line (a comm id, a param key) sits after it.
   const priorWritten = techOwn && tech[waived ? 3 : 2] === TECH_PRIOR
+  const membersToken = techOwn ? tech[2 + (waived ? 1 : 0) + (priorWritten ? 1 : 0)] : undefined
+  const membersDiffer = membersToken === TECH_MEMBERS_DIFFER
+  const membersRead = membersDiffer || membersToken === TECH_MEMBERS
   let prior: PriorFact | undefined
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i]!
@@ -639,8 +681,19 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
   // claim always stays under «Контекст проверил» — shown, never a ✅.
   const cicero = ledgerLine ? `${t.cicero} ${MARK[ledgerLine[1]!] ?? BAD} ${ledgerLine[2]!.replace(/ · .*$/, '')}` : null
 
+  // The recipient mark. Red where the gate marked a part of the target as unresolved, and where by user id the
+  // call's own list of people is not the members of the group DM. A target that reads `group DM …` with no word of
+  // the gate that it read the members is not green: red where the gate marked it (the read failed), yellow where
+  // it did not (a gate of before the token). A name of the profile's own for a chat whose kind the gate could not
+  // read is yellow too: the door checked nothing about that chat.
+  const groupDm = GROUP_DM.test(target)
+  const addressee = membersDiffer ? `${t.addressee} ${BAD} ${t.declaredDiffer}`
+    : unresolved ? `${t.addressee} ${BAD} ${groupDm && !membersRead ? t.membersUnread : t.unresolved}`
+    : groupDm && !membersRead ? `${t.addressee} ${WARN} ${t.namedUnread}`
+    : KIND_UNREAD.test(target) ? `${t.addressee} ${WARN} ${t.namedByProfile}`
+    : `${t.addressee} ${OK}`
   const door = [
-    unresolved ? `${t.addressee} ${BAD} ${t.unresolved}` : `${t.addressee} ${OK}`,
+    addressee,
     asBot ? `${t.voice} ${OK} ${t.bot}` : `${t.voice} ${OK} ${fmt(t.person!, { sender })}`,
     `${t.binding} ${OK}`,
     `${t.journal} ${OK}`,
@@ -667,6 +720,14 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
   // above the card. A prior that the door read is never taken for «not read», whatever sign it starts with; without
   // the gate's `prior:` line the `⚠` of the `was:` line still says so. A message with no text reads «(empty)».
   const above: AbovePrint[] = []
+  // The file of an upload as the call names it on disk, under the name that the gate's label gives it: the label
+  // shows the name the file is sent under (`filename`, `title`), which need not be the file's own.
+  let pathLine: string[] = []
+  if (upload && typeof input.params?.file === 'string' && oneLine(input.params.file)) {
+    const cutPath: CutParam[] = []
+    pathLine = [' '.repeat(t.file!.length) + t.onDisk + cutFlat('file', oneLine(input.params.file), t, PARAM_CAP, cutPath)]
+    if (cutPath.length) above.push({ what: t.partPath!, rows: fullParamLog(cutPath[0]!, lang) })
+  }
   let wasLines: string[] = []
   if (edit) {
     const flat = was !== undefined && prior ? oneLine(prior.text) : ''
@@ -689,10 +750,11 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
   // The card in four parts: the head down to the text's label, the text, the lines the last guard may shorten,
   // and the door lines with the question. The text gets the room that the other three leave of the limit.
   const head = [
-    `${t.to}${target} · ${format} · ${when}`,
+    // where the door line says that the declared people differ, the gate's own mark at the end of the target is left out
+    `${t.to}${membersDiffer ? target.replace(/ \(unresolved\)$/, '') : target} · ${format} · ${when}`,
     `${t.from}${sender} ${asBot ? t.botVoice : fmt(t.personVoice!, { bot: botName })}`,
     ...(intention ? [`${t.intention}${intention}`] : []),
-    ...(fileLine ? [`${t.file}${fileLine}`] : []),
+    ...(fileLine ? [`${t.file}${fileLine}`, ...pathLine] : []),
     '',
     ...(edit ? [t.was!, ...wasLines, '', t.becomes!] : [t.text!]),
   ]
@@ -705,8 +767,44 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
     t.ask!,
   ]
   const threadLine = input.params?.thread_ts && !edit ? [fmt(t.inThread!, { ts: oneLine(plain(input.params.thread_ts)) })] : []
-  const middle = [...richLines, ...threadLine]
-  const fullMiddle = cutLines.length ? [...rich(Number.POSITIVE_INFINITY), ...threadLine] : middle
+  // What an upload holds beside its one file: the text of a snippet, and each file of `file_uploads`.
+  const all: AnyParams = isObj(input.params) ? input.params : {}
+  const holds = (cap: number, cut?: CutParam[]): string[] => !upload ? [] : [
+    ...(typeof all.content === 'string' ? [fmt(t.snippet!, { n: all.content.length }), ...snippetLines('content', all.content, t, cap, cut)] : []),
+    ...(Array.isArray(all.file_uploads) ? uploadsText(all.file_uploads, t, cap, cut) : []),
+  ]
+  // Every param of the call that no line above shows, under «Parameters», as the compact card lists them. A param
+  // counts as shown only where this card has a line or a word for its value: `channel` and the `user` of an ephemeral
+  // on the first line (a name or the value itself), `post_at` on a scheduled send, `ts` on an edit, `thread_ts` off an
+  // edit, `reply_broadcast` where the first line says «thread + channel».
+  // Where the gate would not print a value of the call in its sentence (`(not an id)`: a channel or a viewer that is
+  // no single token), the first line does not show that value, so it is a param like any other.
+  const unprinted = targetRaw.includes('(not an id)')
+  const shownKeys = new Set<string>(['_raw'])
+  // `blocks` and `attachments` count as shown where the card has lines for them. An empty list has none, and on an
+  // edit it is not nothing: it stands under «Parameters».
+  for (const key of ['blocks', 'attachments'] as const) if (listLines(key, all[key], t, PARAM_CAP).length > 0) shownKeys.add(key)
+  // the first line stands for a channel that is a string; any other value has no place there
+  if (!unprinted && typeof all.channel === 'string') shownKeys.add('channel')
+  if (typeof rawText === 'string') shownKeys.add(upload ? 'initial_comment' : 'text')
+  if (input.params?.thread_ts && !edit) shownKeys.add('thread_ts')
+  if (thread && broadcast && !edit && method !== 'chat.postEphemeral') shownKeys.add('reply_broadcast')
+  if (method === 'chat.scheduleMessage') shownKeys.add('post_at')
+  if (edit) shownKeys.add('ts')
+  if (method === 'chat.postEphemeral' && !unprinted && typeof all.user === 'string') shownKeys.add('user')
+  if (upload) {
+    if (pathLine.length) shownKeys.add('file')
+    if (typeof all.content === 'string') shownKeys.add('content')
+    if (Array.isArray(all.file_uploads)) shownKeys.add('file_uploads')
+  }
+  const restParams = Object.entries(all).filter(([k, v]) => !shownKeys.has(k) && v !== undefined && v !== null && v !== '')
+  const paramLines = (cap: number, cut?: CutParam[]): string[] => restParams.length === 0 ? [] : [
+    '', t.paramsHead!, ...restParams.map(([k, v]) => '  ' + paramLine(k, v, t, cap, cut)),
+  ]
+  const middle = [...richLines, ...threadLine, ...holds(PARAM_CAP, cutLines), ...paramLines(PARAM_CAP, cutLines)]
+  const fullMiddle = cutLines.length
+    ? [...rich(Number.POSITIVE_INFINITY), ...threadLine, ...holds(Number.POSITIVE_INFINITY), ...paramLines(Number.POSITIVE_INFINITY)]
+    : middle
   return withCuts(planParts(head, text, noText, middle, doorLines, lang, fullMiddle), cutLines, above)
 }
 
@@ -1157,6 +1255,97 @@ export function attachmentsText(atts: unknown[], t: Record<string, string>, cap:
   return out
 }
 
+// A line break of any kind in a text of the call.
+const BREAK = /\r\n|[\n\r\u0085\u2028\u2029]/g
+const LAST_BREAK = /^(?:\r\n|[\n\r\u0085\u2028\u2029])$/
+/** The most of a snippet's text that a card shows: characters (`.length`) and lines. */
+export const SNIPPET_CAP = 400
+export const SNIPPET_ROWS = 8
+/** The longest name of a param that stands whole before its value, in the head row of its print and in a deny reason. */
+const KEY_SHOWN = 40
+
+/** The text of a snippet (`content` of an upload) as card lines, each behind `indent`: a line of the text never
+ *  starts where the card's own lines start. Tabs become spaces, every other control character a space; the marks
+ *  that reorder or hide text go. With a finite `cap` the card shows the head of the text, at most `SNIPPET_CAP`
+ *  characters and `SNIPPET_ROWS` lines, and one line that says how much of the text that is; the text goes into
+ *  `cut` under `key`, so that the module prints it whole above the card. With no cap: every line. */
+function snippetLines(key: string, content: string, t: Record<string, string>, cap: number, cut?: CutParam[], indent = '  '): string[] {
+  const draw = (text: string): string[] => {
+    const rows = text.split(BREAK)
+    if (rows.length > 1 && rows[rows.length - 1] === '') rows.pop()        // a text that ends with a line break
+    return rows.map(l => indent + l.replace(UNSEEN, '').replace(/\t/g, '    ').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').trimEnd())
+  }
+  if (!Number.isFinite(cap)) return content.length ? draw(content) : []
+  let head = headOf(content, SNIPPET_CAP)
+  let rows = 0
+  for (const m of head.matchAll(BREAK)) {
+    rows++
+    if (rows === SNIPPET_ROWS) { head = head.slice(0, m.index ?? head.length); break }
+  }
+  // the whole text, or the whole text but the one line break that ends it: nothing of it is left out
+  if (head.length === content.length || LAST_BREAK.test(content.slice(head.length))) return content.length ? draw(content) : []
+  cut?.push({ key, value: content, shown: head.length })
+  return [...(head.length ? draw(head) : []), `${indent}… ${fmt(t.shownOf!, { x: head.length, y: content.length })}`]
+}
+
+/** The files of an upload (`file_uploads`) as card lines, numbered: a head line with their number, then each file.
+ *  A file is its path as the call names it, or a snippet with its text (`snippetLines`). One more line names every
+ *  other field of the entry as `path=json` (`filename`, `title`, …), as a block's line does. An entry that is no
+ *  object is its JSON. A line of one value is at most `cap` characters; a longer one is cut and goes into `cut`. */
+function uploadsText(list: unknown[], t: Record<string, string>, cap: number, cut?: CutParam[]): string[] {
+  const out: string[] = [fmt(t.files!, { n: list.length })]
+  list.forEach((item, i) => {
+    const key = `file_uploads[${i}]`
+    const lines: string[] = []
+    if (isObj(item)) {
+      const rest: Rest = []
+      const known: string[] = []
+      if (typeof item.file === 'string') {
+        known.push('file')
+        lines.push(cutFlat(`${key}.file`, oneLine(item.file), t, cap, cut))
+      }
+      if (typeof item.content === 'string') {
+        known.push('content')
+        lines.push(fmt(t.fileSnippet!, { n: item.content.length }))
+        add(lines, snippetLines(`${key}.content`, item.content, t, cap, cut))
+      }
+      leftover(item, known, '', rest)
+      if (rest.length) lines.push(fmt(t.fileRest!, { rest: cutFlat(fmt(t.restKey!, { key }), oneLine(rest.join('; ')), t, cap, cut) }))
+    } else {
+      lines.push(cutFlat(key, oneLine(JSON.stringify(item) ?? String(item)), t, cap, cut))
+    }
+    if (lines.length === 0) lines.push('{}')
+    const mark = `${i + 1}) `
+    const pad = ' '.repeat(mark.length)
+    add(out, lines.map((l, k) => (k === 0 ? mark : pad) + l))
+  })
+  return out
+}
+
+/** A value of the call as text, for a line that holds it whole or not at all: a string as it is, anything else as its
+ *  JSON. `plain` gives an empty text for a value that cannot be written (a nesting too deep to walk: seen for 100,000
+ *  levels). For a param that would be a line with nothing after its name, so this throws instead: the handler's catch
+ *  hands the call to the stock dialog, and no card shows nothing in the place of a value that it could not write. (A
+ *  value that is written and holds only spaces or marks that `oneLine` takes out still leaves its line empty.) */
+function written(v: unknown): string {
+  if (typeof v === 'string') return v
+  const json = JSON.stringify(v)
+  if (json === undefined) throw new Error('atlas-slack: a value of the call cannot be written as text')
+  return json
+}
+
+/** One param of a core send that the card has no line for, as `name: value` on one line. The value is at most `cap`
+ *  characters (`.length`); a cut says how much of the value it left out, and the value goes into `cut` under the
+ *  param's name, so that the module prints it whole above the card. A name is the caller's text too: one longer than
+ *  `KEY_SHOWN` is cut together with its value, as one text of at most `cap` characters, and the print's head row
+ *  says that its count holds the name (`longKey`). */
+function paramLine(key: string, v: unknown, t: Record<string, string>, cap: number, cut?: CutParam[]): string {
+  const name = oneLine(key)
+  const value = oneLine(written(v))
+  if (name.length <= KEY_SHOWN) return `${name}: ${cutFlat(name, value, t, cap, cut)}`
+  return cutFlat(fmt(t.longKey!, { key: headOf(name, KEY_SHOWN) }), `${name}: ${value}`, t, cap, cut)
+}
+
 /** The message behind a reaction, a pin or a delete, as the card quotes it under «Where»: one line of at most
  *  `QUOTE_CAP` characters. Where the gate handed over the whole text (`full`: a delete) and its one line is longer,
  *  the card shows the head and says how much of the text that is, and the module prints the whole text above the
@@ -1251,12 +1440,15 @@ function own<T>(map: Record<string, T> | undefined, key: string): T | undefined 
   return map !== undefined && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined
 }
 
-// Characters that reorder or hide text and show nothing themselves: the bidi marks, embeddings, overrides
-// and isolates, the zero-width space, the word joiner, the byte-order mark. Built from code points, so the
-// source holds none of them. The joiners of emoji and of scripts that need them (U+200C, U+200D) stay.
-const UNSEEN = new RegExp('[' + [0x200b, 0x200e, 0x200f, 0x2060, 0xfeff].map(c => String.fromCharCode(c)).join('')
+// Characters that reorder or hide text and show nothing themselves, as a closed list, the same one that the gate
+// takes out of a name (names.py `_UNSEEN`): the zero-width space, the bidi marks (U+061C, U+200E, U+200F), the
+// embeddings, overrides and isolates, the word joiner and the invisible operators (U+2060 to U+2064), the deprecated
+// format characters (U+206A to U+206F), the byte-order mark. Built from code points, so the source holds none of
+// them. The joiners of emoji and of scripts that need them (U+200C, U+200D) stay, and so does a mark outside the list.
+const UNSEEN = new RegExp('[' + [0x061c, 0x200b, 0x200e, 0x200f, 0xfeff].map(c => String.fromCharCode(c)).join('')
+  + String.fromCharCode(0x2060) + '-' + String.fromCharCode(0x2064)
   + String.fromCharCode(0x202a) + '-' + String.fromCharCode(0x202e)
-  + String.fromCharCode(0x2066) + '-' + String.fromCharCode(0x2069) + ']', 'g')
+  + String.fromCharCode(0x2066) + '-' + String.fromCharCode(0x206f) + ']', 'g')
 
 /** A value on one line of the card: no line break, no control character, no unseen mark. A caller's text
  *  must not start a line that looks like the card's own, move the cursor, or reorder what the person reads. */
@@ -1334,12 +1526,15 @@ function viewerText(targetRaw: string, lang: Lang): string | null {
   return m?.[1] ?? null
 }
 
-/** The upload's file as the gate named it («📎 doc.pdf (120.5 KB)»), else from the params. */
+/** The upload's file as the gate named it («📎 doc.pdf (120.5 KB)»), else from the params. `sentence` is the gate's
+ *  sentence from the end of the target on. The label ends at the gate's own ` + ` before a comment or at its `. `,
+ *  each with an ordinary space: a gate that writes the caller's part of the label through `names.safe` leaves no
+ *  ordinary space inside it, so a file name with a full stop in it is read whole. */
 function fileText(params: NonNullable<SlackInput['params']>, _targetRaw: string, sentence: string): string {
-  const m = /📎 ([^\n]+?)(?: \+ (?:“|сообщение ниже|комментарий ниже|message below|comment below)|\.\s)/.exec(sentence)
+  const m = /📎 ([^\n]+?)(?: \+ (?:“|сообщение ниже|комментарий ниже|message below|comment below)|\. )/.exec(sentence)
   if (m?.[1]) return m[1]
-  if (typeof params.file === 'string') return String(params.filename ?? params.title ?? params.file.split('/').pop())
-  if (typeof params.content === 'string') return `${String(params.filename ?? params.title ?? 'snippet')} (${params.content.length})`
+  if (typeof params.file === 'string') return plain(params.filename ?? params.title ?? params.file.split('/').pop())
+  if (typeof params.content === 'string') return `${plain(params.filename ?? params.title ?? 'snippet')} (${params.content.length})`
   if (Array.isArray(params.file_uploads)) return `${params.file_uploads.length} files`
   return '?'
 }
@@ -1416,11 +1611,13 @@ export function planTransitionalCard(method: string, params: AnyParams, asBot: b
   }
 
   const place: string[] = []
-  const channel = params.channel ?? params.channel_id
+  // The place is `channel`, else `channel_id`. Only the key that this line took counts as shown: where the call
+  // holds both, the other one stands under «Parameters».
+  const channelKey = params.channel !== undefined && params.channel !== null ? 'channel' : 'channel_id'
+  const channel = params[channelKey]
   if (typeof channel === 'string' && channel) {
     place.push(name(channel))
-    used.add('channel')
-    used.add('channel_id')
+    used.add(channelKey)
   }
   const who = [...users, ...(typeof params.user === 'string' ? idList(params.user) : [])]
   if (users.length) used.add('users')
@@ -1539,17 +1736,18 @@ export function fullCardLog(full: string, lang: Lang): string[] {
   return [fmt(L[lang].fullCardHead!, { y: askLength(full), cap: ASK_CAP }), ...logLines(full)]
 }
 
-/** The lines printed above a card for one line that it cut at `PARAM_CAP` (a param of a compact card; on a core card
- *  the JSON of a block, or the other fields of a block or an attachment): a head line with the key, then the whole
- *  value as the card's line writes it. The card's «… N more chars — full text in the transcript above» points here. */
+/** The lines printed above a card for one thing that it cut (`CutParam`: a line cut at `PARAM_CAP`, or the text of a
+ *  snippet): a head line with the key, then the whole value, one row for each of its lines. The card's «… N more
+ *  chars — full text in the transcript above» and a snippet's «shown X of Y characters» point here. */
 export function fullParamLog(p: CutParam, lang: Lang): string[] {
   return [fmt(L[lang].fullParamHead!, { key: p.key, y: p.value.length, x: p.shown }), ...logLines(p.value)]
 }
 
 /** Every row that the module prints above a card that leaves something out. First what the head of the card cut
- *  (`above`: the people past `NAMES_SHOWN`, the prior text of an edit, the message behind a delete). Then, where the
- *  last guard shortened the card: the whole card. Otherwise: the whole text where the card cut it, then the whole
- *  value of each line it cut at `PARAM_CAP`. `[]` where the card shows everything. */
+ *  (`above`: the people past `NAMES_SHOWN`, the prior text of an edit, the message behind a delete, the path of an
+ *  upload). Then, where the last guard shortened the card: the whole card. Otherwise: the whole text where the card
+ *  cut it, then the whole value of each thing in `params` (a line cut at `PARAM_CAP`, the text of a snippet). `[]`
+ *  where the card shows everything. */
 export function printRows(plan: CardPlan): string[] {
   return printParts(plan).flatMap(p => p.rows)
 }

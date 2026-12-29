@@ -38,7 +38,8 @@ import json
 import re
 import time
 
-BUDGET_S = 8.0        # live reads for one card; a read that started inside it may still take its own 3 s
+BUDGET_S = 8.0        # live reads for one card: the lookup starts no call after it; one that started inside it may still take
+                      # its own 3 s, and once more where the Slack client retries a failed connection
 MAX_USERS = 100       # people looked up for one card; of more than 12 the card names 12 and every name is printed above it
 MAX_CHANNELS = 4      # channel ids looked up for one card
 PREVIEW_MAX = 200     # one line of the message behind a reaction, a pin or a delete
@@ -93,6 +94,18 @@ def _cut(text: str, cap: int) -> str:
     return s if len(s) <= cap else s[:cap].rstrip() + "…"
 
 
+def _person(names, uid, as_bot: bool) -> str | None:
+    """The name of a person for the card: the name as the lookup writes it (`names.safe`: without marks that hide
+    text), with ordinary spaces; the caller cuts it at `NAME_MAX`. None where the door has no name, or where the
+    part of the name that a label shows holds no character that shows (`names.shown_name`): the card would name
+    nobody in that place. The name that is checked and the name that is handed over are one text."""
+    from atlas_slack.names import NBSP, shown_name
+    raw = names.user(uid, prefer_bot=as_bot)
+    if not raw or not shown_name(raw):
+        return None
+    return shown_name(raw, None).replace(NBSP, " ")
+
+
 def _units(text: str) -> int:
     """The length of `text` in UTF-16 units: what the card module's `.length` gives for the same text."""
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
@@ -103,6 +116,8 @@ def card_facts(method: str, params: dict | None, as_bot: bool, profile, names=No
     from atlas_slack.names import Names
     params = params if isinstance(params, dict) else {}
     names = names or Names(profile)
+    names.clock = clock
+    names.budget(BUDGET_S)        # the lookup checks it before every request, the one under the other token too
     deadline = clock() + BUDGET_S
 
     def in_budget() -> bool:
@@ -138,7 +153,7 @@ def card_facts(method: str, params: dict | None, as_bot: bool, profile, names=No
             continue
         in_budget()
         if kind == "user":
-            label = names.user(ident, prefer_bot=as_bot)
+            label = _person(names, ident, as_bot)
         else:
             label, ok = names.channel(ident, as_bot)
             label = label if ok else None
@@ -177,7 +192,7 @@ def card_facts(method: str, params: dict | None, as_bot: bool, profile, names=No
                     # the card module cuts and counts in its own way (UTF-16 units, no marks that show nothing): it
                     # gets the text of every delete, and decides itself what stands on the card and what it prints
                     msg["full"] = text
-                author = names.user(got.get("user"), prefer_bot=as_bot) if got.get("user") else None
+                author = _person(names, got.get("user"), as_bot)
                 if author:
                     msg["by"] = _cut(author, NAME_MAX)
                 elif got.get("bot_id"):
