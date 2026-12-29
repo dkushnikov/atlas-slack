@@ -387,7 +387,7 @@ Claude Code 2.1.358 refuses a question of `AskUserQuestion` that is longer than 
 
 ### Resolution
 
-`CHANGELOG.md`, Unreleased («the card fits the question limit»). Every card is at most 2,000 characters (`ASK_CAP`) by the module's count of the dialog's rule (`askLength`); the module does not promise that the dialog shows every card it builds (the limits below). A card that is shown carries its head lines, its door lines and its question whole. The module cuts the message text first (a text that is no longer than its own «shown» line stays whole), and the card says how much of the text it shows; that line is never cut. A last guard shortens only the lines between the text and the door lines. A compact card cuts a long param and says how much it left out. Before the card, the module prints into the transcript three things that a card cuts: the whole text, the whole value of each cut param, or the whole card where the last guard shortened it (what it does not print: CARD-004). Where it cannot keep that, it shows no card and denies the call with the cause: even the shortest card runs over the limit, the print needs more than 150 rows, or the print threw. The deny reason of a card with no answer names the cause that the start of the engine's reason shows, and quotes that reason.
+`CHANGELOG.md`, Unreleased («the card fits the question limit»). Every card is at most 2,000 characters (`ASK_CAP`) by the module's count of the dialog's rule (`askLength`); the module does not promise that the dialog shows every card it builds (the limits below). A card that is shown carries its head lines, its door lines and its question whole. The module cuts the message text first (a text that is no longer than its own «shown» line stays whole), and the card says how much of the text it shows; that line is never cut. A last guard shortens only the lines between the text and the door lines. A compact card cuts a long param and says how much it left out. Before the card, the module prints into the transcript three things that a card cuts: the whole text, the whole value of each cut param, or the whole card where the last guard shortened it (CARD-004 added more). Where it cannot keep that, it shows no card and denies the call with the cause: even the shortest card runs over the limit, the print needs more than 150 rows, or the print threw. The deny reason of a card with no answer names the cause that the start of the engine's reason shows, and quotes that reason.
 
 Limits that stay:
 
@@ -405,21 +405,81 @@ Limits that stay:
 
 ## CARD-004 — what a card still does not show
 
-**Severity:** Medium · **Status:** Open: the owner decides what the card must show for each item · **Reported:** 2026-12-28
+**Severity:** Medium · **Status:** Resolved for the six items first reported, unreleased (no version yet); open for two more · **Reported:** 2026-12-28 · **Fixed:** 2026-12-29 (the six items)
 
 ### Symptom
 
-A card that fits, and is shown, can still leave out part of what the call sends or touches. The module prints into the transcript only three things that a card cuts (the message text, a param over 300 characters, and the whole card where the last guard shortened it). The rest stays as the card shows it.
+A card that fitted, and was shown, could still leave out part of what the call sends or touches. The module printed into the transcript only three things that a card cut (the message text, a param over 300 characters, and the whole card where the last guard shortened it). The rest stayed as the card showed it.
 
-### What the card does not show, with the evidence in the code
+### The six items, as reported
 
-- **`attachments` on a core send.** `planCard` reads only `params.text` (or `initial_comment`) and `params.blocks` (`hooks/approval.tsx`, `const rawText = upload ? …` and `const blocks = …`); the gate's prompt does not name `attachments` either (`src/atlas_slack/gate.py` has no such word), and the policy takes `attachments` as the new content of a `chat.update` (`src/atlas_slack/policy.py`, `and not params.get("attachments")`). Neither the card nor the transcript names them, and the door line stays green: its binding and journal marks are constant (`${t.binding} ${OK}`).
-- **Block types the card cannot render.** `blocksText` draws `header`, `section`, `context`, `divider` and `image`; any other block is one line `[<type> block — not rendered on the card]` (`default: out.push(fmt(t.blockHidden!, …))`).
-- **A button of a section, and what is not text in a context block.** `blocksText` reads the `text` and the `fields` of a section and the text of each element of a context block. It does not read a section's `accessory` (a button with its URL, an image) or a context element that is an image.
-- **Names past 12.** On an invite, a removal, a new chat or a user group the card names 12 people and counts the rest (`NAMES_SHOWN = 12`; the gate looks up `MAX_USERS = 12` in `src/atlas_slack/facts.py`).
-- **An edit's prior text past 400 characters.** The gate writes the prior text on one line, cut at `TEXT_BLOCK = 400` (`src/atlas_slack/gate.py`, `one_line(prior.get("text") or "", TEXT_BLOCK)`); the card shows that line under «Было / Was».
-- **The quoted message behind a delete, a reaction or a pin.** The gate reads one line of it, cut at `PREVIEW_MAX = 200` (`src/atlas_slack/facts.py`); the card shows that line.
+- **`attachments` on a core send.** `planCard` read only `params.text` (or `initial_comment`) and `params.blocks`. Neither the card nor the transcript named the attachments. A send with attachments alone read «(no text: 0 blocks)». The gate's prompt names the key only, on its technical line (`params attachments`), and the card does not draw that line.
+- **Block types the card could not render.** `blocksText` drew `header`, `section`, `context`, `divider` and `image`; any other block was one line, `[<type> block — not rendered on the card]`.
+- **A button of a section, and what is not text in a context block.** `blocksText` read the `text` and the `fields` of a section and the text of each element of a context block. It did not read a section's `accessory` (a button with its address, an image) or a context element that is an image.
+- **Names past 12.** On an invite, a removal, a new chat or a user group the card named 12 people and counted the rest; the gate looked up 12.
+- **An edit's prior text past 400 characters.** The gate wrote the prior text on one line, cut at 400 characters, and the card showed that line under «Было / Was».
+- **The quoted message behind a delete, a reaction or a pin.** The gate read one line of it, cut at 200 characters, and the card showed that line.
 
 ### Resolution
 
-None yet. For each item the owner decides what the card must show: the whole of it, a print above the card, a mark on the door line, or nothing more.
+`CHANGELOG.md`, Unreleased («a card shows the attachments, every block and what its head cut»). The owner agreed to the rule of CARD-003 for the six items: a card names what it holds, the whole of it stands in the transcript above the card, or there is no card. Two items differ on purpose: the message behind a reaction or a pin is not printed, and the gate looks up at most 100 people.
+
+- A core card shows the `attachments` of the call and its blocks in words (`attachmentsText`, `blocksText`): rich text, buttons with the address a click leads to, what stands beside a section, an image in a context block. A line under the words names every field that they do not carry, as `path=json` (the fields it leaves out: «Limits that stay»). A block the card has no words for is its JSON. A JSON line holds 300 characters on the card; where it is cut, the module prints its whole value above the card.
+- Where the people of a call (`users`, `user`) are more than 12, the card names 12 and the module prints every name above the card. The gate looks up at most 100 people.
+- The gate hands the prior text of an edit over on a `prior:` line above its `was:` line. Of a prior text past 400 characters the card shows 400 and says so, and the module prints the text above the card.
+- Of the message behind a delete past 200 characters the card shows 200 and says so, and the module prints the message above the card. The card of a reaction or a pin says how much of the message it shows, and the module prints nothing for it: such a call leaves the message as it is.
+
+### Open
+
+- **Every param of a message send that the card has no line for.** A core card has lines for the recipient, the voice, the time, the thread, the file, the text, the blocks and the attachments. It has none for `unfurl_links`, `unfurl_media`, `parse`, `link_names`, `mrkdwn`, `metadata` and others. The gate's prompt names the keys of those on its technical line (`params …`), and the card does not draw that line. The compact card of a transitional write lists every remaining param; the core card does not. The owner decides what the card must show.
+- **What an upload holds.** For `files.uploadV2` the card's file line is the gate's label: one name with a size, or a count. So the card does not show the text of a snippet (`content`: its name and its length only), the names of the files of `file_uploads` («N files»), the path of a file where `filename` or `title` gives it another name, `title` beside `filename`, or `attribution`. The gate's technical line does not name these keys either. The owner decides.
+
+### Limits that stay
+
+- **Words, not Slack's drawing.** The card writes a block's text as it came (mrkdwn and markdown are not drawn). A mention inside a block, an attachment or a text is an id (`@U…`, `<@U…>`): the gate looks up no id there.
+- **A line of the message can look like a line of the card.** The message text and the lines of a block start at the first column of the card, as the card's own lines do (the lines of an attachment after its first one are indented under its number). A line of them can read like a door line. The card's own door lines and its question are always the last lines of the card. Not decided: a mark before every content line.
+- **What the card leaves out of a block or an attachment.** Fields that say how Slack draws or names a thing: the `type` of a block, an element, a text object or a rich-text part that the card puts in words; a block's `block_id`; the `emoji` and `verbatim` of a text object; the `border` of a rich-text part; the `unicode` of a rich-text emoji; the `short` flag of an attachment field. Fields that hold nothing: a value of `null`, an empty string, an empty list; a rich-text style that is not `true`. A value on one line (a label, an address, a button's `value`, a JSON line) is folded into one line, without control characters and without the marks that reorder or hide text; in a text over lines every control character but a line break is a space.
+- **One line on the card.** The prior text of an edit and the message behind a reaction, a pin or a delete stand on the card as one line. Their line breaks are in the print only, and the module prints only a text that is longer than its line on the card (400 and 200 characters).
+- **Two counts.** The gate cuts its `was:` line and its preview by its own count (code points, with the marks that show nothing); the card counts in JavaScript string length, without those marks. Where the module holds the whole text (an edit, a delete), the card follows its own count. The preview of a reaction or a pin is the gate's: up to 200 characters by the gate's count, and the card says how many it shows of how many, in string length.
+- **A message longer than the door reads.** The door reads at most 20,000 characters of a message. For a longer one the module prints those, and the card and the head row of the print say that the message is longer.
+- **The row limit.** The new prints count in the 150 rows of CARD-003. An edit or a delete of a message of more than about 150 lines gets no card through this door, in either voice; the deny names what is too long and says that no change to the call makes it shorter.
+- **More than 100 people, and a cold cache.** An id past the first 100 is printed as it is. The live reads of one card stop after 8 s: a person not read by then carries the mark «id unresolved» (ru: «id не распознан»), the same mark as a person that Slack does not know. People in another param (`user_ids` of a method the card has no words for) stand under «Parameters», all of them, with no print.
+- **The stock dialog.** Where the stock dialog shows the gate's prompt (Claude Code before 2.1.314; after the card under an organization's policy tier where no hook answers the second question, CARD-001; an error that the card module does not catch), the `prior:` line of an edit stands above the `was:` line, with up to 20,000 characters of JSON. How the dialog draws it was not looked at.
+- **A session that started before the update** keeps its card beside the new gate: 12 names and a count, the gate's `was:` line, the 200-character preview, a declared check with its line breaks, and none of the new prints.
+- **Not measured.** How the new prints look on a remote surface (CARD-003). How often real sends carry attachments, rich text or buttons: the journals of a profile were not read for this change.
+
+## CARD-005 — a value of the caller could write a line of the gate's prompt
+
+**Severity:** High · **Status:** Resolved, unreleased (no version yet) · **Reported:** 2026-12-28 · **Fixed:** 2026-12-29
+
+### Symptom
+
+The card of an edit showed, under «Было / Was», a text that the caller chose, and not the message as the door read it. The call carried a declared check whose value held a line break and then a line `was: …`. An op id of the caller did the same. A param key with a line break could write a technical line of its own: the door line then lost the mark of the built-in policy. A message text of three lines could put a ledger mark and an intention on the card (`🎯 Cicero ✅ …`) where the gate wrote no ledger line (no ledger folder, or no `comm_id` in the call), no policy warning (a context policy is set) and no `checks:` line (no declared check). Found by the reviews of the CARD-004 change, each seen with the real gate and a synthetic call; no such send is known.
+
+### Root cause
+
+The card reads the gate's own lines from the end of the prompt (`hooks/approval.tsx`, `planCard`): the technical line, then `intention:`, `ledger:`, the policy warning, `checks:`, `was:`. The gate (`src/atlas_slack/gate.py`, `describe_send`) wrote these values into the prompt as they came: the keys and the values of the declared checks, the keys of the remaining params, the op id of the caller's provenance, the label of an upload (a file name or a title), a `post_at` that is no number. A line break in one of them started a new line, and the card took a line in the gate's form for the gate's own. The message text below the sentence started at the first column too: with no `checks:` line, no policy warning and no ledger line under it, its last lines stood where the card looks for `ledger:` and `intention:`. A send with a ledger line of the gate's own (a ledger folder in the profile and a `comm_id` in the call) was not open to that: the gate's line stands lower, and the card takes the lowest one. On the card itself a declared check was written with its line breaks, right under the door line.
+
+### Resolution
+
+`CHANGELOG.md`, Unreleased («no value of the caller starts a line of the gate's prompt»). The gate folds into one line the values of the caller that stand on its own lines (`_one`): check keys and values, param keys, names, the upload's label, a time that is no number, the comm id and the op id. At the end it takes every line break out of each of its own lines, whatever the line holds. It writes every line of the message text below the sentence behind two spaces (`TEXT_INDENT`; the text is split at every kind of line break), and it quotes a text inside the sentence only where the text has no line break of any kind. So only the gate's own lines start at the first column. The card writes a declared check on one line, and a value that it takes from the call where the gate's sentence is missing.
+
+Open: a session that started before the update keeps a card that writes a declared check with its line breaks, until it restarts. The gate's lines are no longer forged there, because the gate is the new one at once. The card module cannot tell an older gate from this one: beside a gate of before this change (a checkout that is put back), the new card reads the prompt as the old card did, with the same exposure. The names of the sentence come from Slack and from the profile, with two exceptions: the people of a group DM are the caller's own list (CARD-006), and an id that the gate cannot resolve stands in the sentence as an id. A channel then carries the gate's mark `(unresolved)`; the person of a DM and the viewer of an ephemeral stand as a bare id with no mark (CARD-006). A name or such a channel value that holds the sentence's own separators (` → `, `: “`) can shift where the card splits the sender from the recipient: seen with a channel value `#team-general: blocks. x`, which the card read as `#team-general` with no red mark (Slack takes no such channel); an entry of a group DM's declared people with such a separator cuts the list short on the card (`["Ann: blocks.", "Boss"]` read `group DM Ann`).
+
+## CARD-006 — a green recipient mark for names that the door did not read
+
+**Severity:** High · **Status:** Open: the owner decides · **Reported:** 2026-12-28
+
+### Symptom
+
+For a send into a group DM the card names the recipients from the call's own `provenance.target.users`, and marks the recipient as resolved. Seen with the real gate and a stand-in for Slack's `conversations.info` (2026-12-29, a synthetic call): `target.users: ["Ann", "Bob"]` gave `To: group DM Ann, Bob` and `👤 recipient ✅`. The channel id is the one that the approval binds; the names are the caller's.
+
+The same mark stands beside an id that nobody resolved. Seen the same way: a `chat.postEphemeral` whose viewer the gate could not name read `visible only to U…` with `👤 recipient ✅`, and so did a post into a DM whose person the gate could not name (`DM U…`).
+
+### Root cause
+
+`names.channel` (`src/atlas_slack/names.py`) builds the label of a group DM from the declared users: an id that it can resolve becomes a name, any other entry is written as it came, and the label counts as resolved. The door reads no member list of a group DM. `provenance._users` checks only that the entries are strings. By reading the code, not by a run: the deny lists of the policy (`recipients_deny`, `recipients_deny_autonomous`) check the channel id and the same declared list, so a member that the call does not declare is not checked against them. For a DM, `names.channel` returns «not resolved» beside the label, and `describe_send` drops that answer; for the viewer of an ephemeral it writes the id where it has no name. Only an unresolved channel gets the mark `(unresolved)`, which is what the card turns into its red mark.
+
+### Resolution
+
+None yet. Found by the text review of the CARD-004 change; older than that change. Options for the owner: the gate reads the members of a group DM (`conversations.members`, one read) and names those; an entry of the declared list that is no member, and any person or viewer that the gate cannot resolve, gets the mark `(unresolved)` and so the card's red mark; the deny lists check the members that Slack returned.

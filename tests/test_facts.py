@@ -120,8 +120,10 @@ def test_the_profile_names_answer_without_a_read(prof, monkeypatch):
     assert got == {"names": {"U0BOBBOB01": "Bobby"}} and calls == []
 
 
-def test_twelve_people_are_looked_up_beside_the_channel(prof, monkeypatch):
-    """The card names 12 people and counts the rest; the channel must not take one of their lookups."""
+def test_a_hundred_people_are_looked_up_beside_the_channel(prof, monkeypatch):
+    """The card names 12 people and prints every name above it; the gate looks up 100, and the channel must
+    not take one of their lookups."""
+    assert facts.MAX_USERS == 100
     p, calls = prof(), []
     many = [f"U0MANY{n:04d}" for n in range(facts.MAX_USERS + 5)]
     got = facts.card_facts("conversations.invite", {"channel": "C0PLATFORM", "users": ",".join(many)}, False, p,
@@ -233,8 +235,10 @@ def test_a_write_on_a_message_carries_its_author_and_one_line_of_it(prof, monkey
     p, calls = prof(), []
     got = facts.card_facts(method, {"channel": "C0PLATFORM", key: TS, "name": "eyes"}, True, p,
                            live(p, monkeypatch, calls))
-    assert got == {"names": {"C0PLATFORM": "#team-platform"},
-                   "msg": {"by": "Bob", "text": "Deploy is green, shipping at noon"}}
+    msg = {"by": "Bob", "text": "Deploy is green, shipping at noon"}
+    if method == "chat.delete":
+        msg["full"] = "Deploy is green,\nshipping at noon"        # a delete also gets the text as the door read it
+    assert got == {"names": {"C0PLATFORM": "#team-platform"}, "msg": msg}
     replies = [pr for m, pr in calls if m == "conversations.replies"]
     assert len(replies) == 1 and replies[0]["limit"] == 1 and replies[0]["ts"] == TS
 
@@ -263,6 +267,68 @@ def test_a_long_message_is_cut_to_the_preview(prof, monkeypatch):
     got = facts.card_facts("pins.add", {"channel": "C0PLATFORM", "timestamp": "1765872002.000300"}, False, p,
                            live(p, monkeypatch, calls))
     assert len(got["msg"]["text"]) <= facts.PREVIEW_MAX + 1 and got["msg"]["text"].endswith("…")
+
+
+LONG_TS = "1765872004.000500"
+LONG_TEXT = "first line\n" + "word " * 200 + "\U0001F600 end"
+
+
+def test_a_cut_preview_carries_the_length_of_the_text_and_a_delete_the_whole_text(prof, monkeypatch):
+    """The card says «shown X of Y» under a cut preview. A delete removes the text, so its card gets all of it
+    for the print above the card; a reaction and a pin get the length only."""
+    p, calls = prof(), []
+    monkeypatch.setitem(FakeSlack.MESSAGES, ("C0PLATFORM", LONG_TS), {"ts": LONG_TS, "user": "U0BOBBOB01", "text": LONG_TEXT})
+    units = len(LONG_TEXT) + 1                            # UTF-16 units, the card module's `.length`: the emoji is two
+    for method, key in (("pins.add", "timestamp"), ("pins.remove", "timestamp"), ("reactions.add", "timestamp"),
+                        ("reactions.remove", "timestamp")):
+        got = facts.card_facts(method, {"channel": "C0PLATFORM", key: LONG_TS}, False, p, live(p, monkeypatch, calls))
+        assert got["msg"]["text"].endswith("…") and got["msg"]["len"] == units, method
+        assert "full" not in got["msg"] and "truncated" not in got["msg"], method
+    got = facts.card_facts("chat.delete", {"channel": "C0PLATFORM", "ts": LONG_TS}, False, p, live(p, monkeypatch, calls))
+    assert got["msg"]["full"] == LONG_TEXT and got["msg"]["len"] == units and "truncated" not in got["msg"]
+    assert got["msg"]["text"] == facts._cut(LONG_TEXT, facts.PREVIEW_MAX)
+    # the line stays one line of JSON, whatever the text holds
+    assert "\n" not in facts.line(got) and json.loads(facts.line(got)[len(facts.PREFIX):]) == got
+
+
+def test_a_message_that_fits_the_preview_carries_no_length_and_a_delete_still_gets_its_text(prof, monkeypatch):
+    p, calls = prof(), []
+    got = facts.card_facts("pins.add", {"channel": "C0PLATFORM", "timestamp": TS}, False, p, live(p, monkeypatch, calls))
+    assert got["msg"] == {"by": "Bob", "text": "Deploy is green, shipping at noon"}
+    # a delete gets the text as the door read it, whatever its length: the card module cuts by its own count
+    got = facts.card_facts("chat.delete", {"channel": "C0PLATFORM", "ts": TS}, False, p, live(p, monkeypatch, calls))
+    assert got["msg"] == {"by": "Bob", "text": "Deploy is green, shipping at noon", "full": "Deploy is green,\nshipping at noon"}
+    # 200 characters on one line after the fold: exactly the preview, not a cut
+    exact = "a" * 100 + "\n" + "b" * 99
+    monkeypatch.setitem(FakeSlack.MESSAGES, ("C0PLATFORM", LONG_TS), {"ts": LONG_TS, "user": "U0BOBBOB01", "text": exact})
+    got = facts.card_facts("pins.remove", {"channel": "C0PLATFORM", "timestamp": LONG_TS}, False, p, live(p, monkeypatch, calls))
+    assert got["msg"] == {"by": "Bob", "text": "a" * 100 + " " + "b" * 99}
+    # 150 emoji: 150 characters for the gate (no cut, no length), 300 units for the card module, which gets the text
+    emoji = "\U0001F600" * 150
+    monkeypatch.setitem(FakeSlack.MESSAGES, ("C0PLATFORM", LONG_TS), {"ts": LONG_TS, "user": "U0BOBBOB01", "text": emoji})
+    got = facts.card_facts("chat.delete", {"channel": "C0PLATFORM", "ts": LONG_TS}, False, p, live(p, monkeypatch, calls))
+    assert got["msg"] == {"by": "Bob", "text": emoji, "full": emoji}
+    # a message with no text has none to hand over
+    got = facts.card_facts("chat.delete", {"channel": "C0PLATFORM", "ts": "1765872001.000200"}, True, p, live(p, monkeypatch, calls))
+    assert got["msg"] == {"bot": True, "text": ""}
+
+
+def test_a_message_longer_than_the_door_reads_says_so(prof, monkeypatch):
+    """`prior.fetch_prior` keeps the first PRIOR_TEXT_MAX characters: the facts say that the text is not whole."""
+    from atlas_slack import prior
+    p, calls = prof(), []
+    huge = "z" * (prior.PRIOR_TEXT_MAX + 50)
+    monkeypatch.setitem(FakeSlack.MESSAGES, ("C0PLATFORM", LONG_TS), {"ts": LONG_TS, "user": "U0BOBBOB01", "text": huge})
+    got = facts.card_facts("chat.delete", {"channel": "C0PLATFORM", "ts": LONG_TS}, False, p, live(p, monkeypatch, calls))
+    assert got["msg"]["truncated"] is True and got["msg"]["len"] == len(huge)
+    assert got["msg"]["full"] == huge[:prior.PRIOR_TEXT_MAX]
+    got = facts.card_facts("pins.add", {"channel": "C0PLATFORM", "timestamp": LONG_TS}, False, p, live(p, monkeypatch, calls))
+    assert got["msg"]["truncated"] is True and got["msg"]["len"] == len(huge) and "full" not in got["msg"]
+
+
+def test_units_counts_as_the_card_module_does():
+    assert facts._units("") == 0 and facts._units("abc") == 3 and facts._units("я\U0001F600") == 3
+    assert facts._units("\ud83d") == 1                    # a lone half is one unit, and it does not raise
 
 
 def test_a_message_that_is_not_there_is_said(prof, monkeypatch):

@@ -101,7 +101,7 @@ def test_prompt_long_text_and_extras(prof, monkeypatch):
     lines = text.splitlines()
     assert lines[0] == "Atlas → #team-platform + also to the channel: message below (450 chars). " \
                        "Bot voice, on your request. Send?"
-    assert lines[1] == "x" * 400 + "… (450 chars)"
+    assert lines[1] == "  " + "x" * 400 + "… (450 chars)"            # the text block is indented: never a line of the gate's own
     assert "checks: recipient=team-platform members" in lines
     assert "params reply_broadcast" in lines[-1]
 

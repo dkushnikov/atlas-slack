@@ -15,8 +15,8 @@
  *
  * The card, per the owner's sketch: where to (name · chat / thread / thread + channel ·
  * now), from whom (voice and mark), intention (from the ledger), the text (as much as `ASK_CAP` leaves) —
- * for an edit «Было / Станет» (the prior text comes from the gate's `было:` line, read by
- * the door, not claimed by the agent), for an upload the file and its comment,
+ * for an edit «Было / Станет» (the prior text comes from the gate's `prior:` line, or from its `было:` line where the
+ * gate writes no `prior:` line; the door read it, the agent does not claim it), for an upload the file and its comment,
  * for an ephemeral the one viewer —
  * then one line of the door's own checks (icon · name · mark), one line of what the
  * context declared it checked (shown, not judged — A2) and one of what it did not.
@@ -68,11 +68,14 @@
  * (`fitQuestion`): it shortens only the lines between the text and the door lines (blocks, the thread
  * line, params). A compact card cuts a long param at `PARAM_CAP` and says how much it left out.
  *
- * Three things that a card cuts, the module prints whole into the transcript first (`printRows`, `$.ui.log`,
- * one call per line), then shows the card: the message text, a param cut at `PARAM_CAP`, and the whole card
- * where the last guard shortened it. It prints nothing else that a card does not show: the prior text of an
- * edit (the gate cuts it at 400 characters), the quoted message behind a delete, a reaction or a pin, a block
- * the card cannot render, the names past 12, `attachments` (KNOWN_ISSUES.md CARD-004). Where it cannot keep
+ * What a card cuts, the module prints whole into the transcript first (`printRows`, `$.ui.log`, one call per
+ * line), then shows the card: the message text, a line cut at `PARAM_CAP` (a param of a compact card, the JSON
+ * of a block the card has no words for, the fields of a block or an attachment that its words do not carry),
+ * the whole card where the last guard shortened it, and three things that the head of a card cuts (`above`):
+ * the people of a call past `NAMES_SHOWN`, the prior text of an edit past `WAS_CAP`, and the message behind a
+ * delete past `QUOTE_CAP`. The message behind a reaction or a pin is not printed: the card says how much of it
+ * it shows. A core card renders the `blocks` and the `attachments` of the call in words (`blocksText`,
+ * `attachmentsText`); what it still leaves out is in KNOWN_ISSUES.md, CARD-004. Where the module cannot keep
  * its print, it shows no card and denies the call with a reason that names the cause: even the shortest card
  * runs over the limit, the print needs more than `MAX_PRINT_ROWS` rows, or a `$.ui.log` call of the print
  * threw. (Under 2.1.358 `$.ui.log` returns even where a hook on `ui.log` fails, so such a failure does not
@@ -135,12 +138,21 @@ const L: Record<Lang, Record<string, string>> = {
     fullHead: 'полный текст сообщения, {y} знаков; на карточке ниже показано {x}',
     fullCardHead: 'полная карточка, {y} знаков по счёту плагина; Claude Code показывает не больше {cap}, карточка ниже сокращена',
     fullParamHead: 'полное значение {key}, {y} знаков; на карточке ниже показано {x}',
+    shownOnly: 'показано {x} из {y} знаков',
+    shownOfFirst: 'показано {x} из первых {y} знаков, которые прочитала дверь, — они в транскрипте выше; сообщение длиннее',
+    fullPriorHead: 'прежний текст сообщения, {y} знаков; на карточке ниже показано {x}',
+    fullPriorHeadFirst: 'прежний текст сообщения: первые {y} знаков, которые прочитала дверь (сообщение длиннее); на карточке ниже показано {x}',
+    fullQuoteHead: 'сообщение целиком, {y} знаков; на карточке ниже показано {x}',
+    fullQuoteHeadFirst: 'сообщение: первые {y} знаков, которые прочитала дверь (сообщение длиннее); на карточке ниже показано {x}',
+    fullPeopleHead: 'все люди вызова, {y}; на карточке ниже названо {x}',
     door: 'Дверь:  ', addressee: '👤 адресат', unresolved: 'id не распознан', voice: '🎙 голос', bot: 'бот', person: '{sender} + 💙',
     binding: '🔏 привязка', journal: '📓 журнал', policy: '📜 политика', builtin: 'встроенная строгая', cicero: '🎯 Cicero', resend: '🔁 повтор',
     waived: '🧾 проверки', waivedWhy: 'сняты политикой (у адресата нет читателя-человека)',
     declared: 'Контекст проверил:  ', nothing: 'ничего не заявлено', missing: 'Не проверено:       ',
     defaultSender: 'ты', defaultBot: 'бот', defaultBotVoice: 'Голос бота.', defaultPersonVoice: 'Твоим голосом.',
-    blocks: 'Blocks ({n}):', blockHidden: '[блок {type} — не отображается на карточке]',
+    blocks: 'Blocks ({n}):', attachments: 'Attachments ({n}):',
+    blockJson: '[блок {type}, JSON] {json}', blockRest: 'ещё в блоке (JSON): {rest}', attRest: 'ещё во вложении (JSON): {rest}',
+    listRaw: '{key} (не список, как пришло): {raw}', button: 'кнопка', restKey: '{key}: прочие поля',
     lblCicero: 'Cicero (голос и контекст)', lblRecipient: 'адресат и регистр', lblVoice: 'голос', lblDisclosure: 'раскрытие участия ассистента',
     lblMark: 'пометка', lblPolicyRow: 'строка политики', lblSources: 'источники',
     notify: 'atlas-slack: нужно решение',
@@ -165,16 +177,18 @@ const L: Record<Lang, Record<string, string>> = {
     mOther: 'Slack write: {method}',
     withWho: 'С кем:    ', whom: 'Кого:     ', wasLine: 'Было:     ', becomesLine: 'Станет:   ', empty: '(пусто)',
     messageAt: 'сообщение от {when}', msgNoText: '(без текста: вложение или блоки)', msgUnread: 'текст сообщения не прочитан',
-    andMore: 'и ещё {n}', paramsHead: 'Параметры:', notAnId: 'не id', notRead: 'не прочитано', notGiven: 'не задано',
+    andMore: 'и ещё {n} — все {total} в транскрипте выше', paramsHead: 'Параметры:', notAnId: 'не id', notRead: 'не прочитано', notGiven: 'не задано',
     denyNo: 'atlas-slack: отклонено на карточке — ничего не отправлено',
     denyDismissed: 'atlas-slack: диалог одобрения закрыт (Esc) — ничего не отправлено; спроси человека, что делать дальше',
     denyRefused: 'atlas-slack: Claude Code отказался показать карточку одобрения ({why}) — ничего не отправлено. Не сокращай и не дели текст из-за этого отказа: карточку строит плагин, а не ты. Не делай этот вызов снова, пока человек не скажет: передай ему эту причину.',
     denyNoTool: 'atlas-slack: Claude Code ответил, что в этой сессии нет инструмента вопросов (AskUserQuestion), поэтому карточку одобрения показать нельзя — ничего не отправлено. Так было в запуске без терминала. Скажи это человеку: отправка работает из сессии во вкладке терминала.',
     denyNoAnswer: 'atlas-slack: карточка одобрения не получила ответа ({why}) — ничего не отправлено; спроси человека, что делать дальше',
-    denyFixed: 'atlas-slack: самая короткая карточка, какую может собрать модуль, — {n} знаков по его счёту при пределе Claude Code в {cap}: шапка, текст или строка «показано X из Y», строка о сокращении карточки (если ей есть что сокращать), строки двери и вопрос. Поэтому карточки нет — ничего не отправлено. Не сокращай текст сообщения или blocks: в этом числе текст уже занимает не больше одной строки «показано X из Y», а blocks в него не входят. Если длинные твои собственные заявленные проверки (provenance.checks), сократи их и вызови отправку снова. Если длинное что-то другое (строка intention: в файле ledger, имя адресата или файла, новая тема, описание или название, люди вызова, цитата сообщения, прежний текст правки), скажи это человеку и ничего не меняй.',
+    denyFixed: 'atlas-slack: самая короткая карточка, какую может собрать модуль, — {n} знаков по его счёту при пределе Claude Code в {cap}: шапка, текст или строка «показано X из Y», строка о сокращении карточки (если ей есть что сокращать), строки двери и вопрос. Поэтому карточки нет — ничего не отправлено. Не сокращай текст сообщения, blocks или attachments: в этом числе текст уже занимает не больше одной строки «показано X из Y», а blocks и attachments в него не входят. Если длинные твои собственные заявленные проверки (provenance.checks), сократи их и вызови отправку снова. Если длинное что-то другое (строка intention: в файле ledger, имя адресата или файла, новая тема, описание или название, люди вызова, цитата сообщения, прежний текст правки), скажи это человеку и ничего не меняй.',
     denyRows: 'atlas-slack: над карточкой пришлось бы напечатать {parts} — всего {n} строк при пределе {max}, поэтому карточки нет — ничего не отправлено. Скажи это человеку и сделай то, что он выберет.',
     partText: 'текст сообщения', partParam: 'значение параметра {key}', partCard: 'всю карточку', partRows: '{what} ({n} строк)',
-    denyPrint: 'atlas-slack: полный текст не удалось напечатать над карточкой, поэтому карточки нет — ничего не отправлено; спроси человека, что делать дальше',
+    partPrior: 'прежний текст сообщения', partQuote: 'сообщение, на которое указывает вызов', partPeople: 'список людей вызова',
+    denyPrint: 'atlas-slack: то, что карточка сокращает, не удалось напечатать над карточкой, поэтому карточки нет — ничего не отправлено; спроси человека, что делать дальше',
+    denyRowsHeld: 'Этот текст уже стоит в Slack: вызов его не укоротит, и эта дверь не покажет для него карточку.',
     quote: '«{why}»', noReason: 'Claude Code не назвал причину',
     denyEdit: 'atlas-slack: правка с карточки — «{t}». Ничего не отправлено: перепиши сообщение с учётом правки и вызови отправку снова (новая карточка).',
   },
@@ -191,12 +205,21 @@ const L: Record<Lang, Record<string, string>> = {
     fullHead: 'the full message text, {y} characters; the card below shows {x}',
     fullCardHead: 'the full card, {y} characters by the plugin\'s count; Claude Code shows at most {cap}, so the card below is shortened',
     fullParamHead: 'the full value of {key}, {y} characters; the card below shows {x}',
+    shownOnly: 'shown {x} of {y} characters',
+    shownOfFirst: 'shown {x} of the first {y} characters, which the door read — they are in the transcript above; the message is longer',
+    fullPriorHead: 'the prior text of the message, {y} characters; the card below shows {x}',
+    fullPriorHeadFirst: 'the prior text of the message: the first {y} characters, which the door read (the message is longer); the card below shows {x}',
+    fullQuoteHead: 'the whole message, {y} characters; the card below shows {x}',
+    fullQuoteHeadFirst: 'the message: the first {y} characters, which the door read (the message is longer); the card below shows {x}',
+    fullPeopleHead: 'all the people of the call, {y}; the card below names {x}',
     door: 'Door:   ', addressee: '👤 recipient', unresolved: 'id unresolved', voice: '🎙 voice', bot: 'bot', person: '{sender} + 💙',
     binding: '🔏 binding', journal: '📓 journal', policy: '📜 policy', builtin: 'built-in strict', cicero: '🎯 Cicero', resend: '🔁 resend',
     waived: '🧾 checks', waivedWhy: 'waived by policy (no human reader)',
     declared: 'Context checked:  ', nothing: 'nothing declared', missing: 'Not checked:      ',
     defaultSender: 'you', defaultBot: 'the bot', defaultBotVoice: 'Bot voice.', defaultPersonVoice: 'In your voice.',
-    blocks: 'Blocks ({n}):', blockHidden: '[{type} block — not rendered on the card]',
+    blocks: 'Blocks ({n}):', attachments: 'Attachments ({n}):',
+    blockJson: '[{type} block, JSON] {json}', blockRest: 'also in the block (JSON): {rest}', attRest: 'also in the attachment (JSON): {rest}',
+    listRaw: '{key} (not a list, as it came): {raw}', button: 'button', restKey: '{key}: other fields',
     lblCicero: 'Cicero (voice and context)', lblRecipient: 'recipient and register', lblVoice: 'voice', lblDisclosure: 'disclosure of the assistant',
     lblMark: 'mark', lblPolicyRow: 'policy row', lblSources: 'sources',
     notify: 'atlas-slack: decision needed',
@@ -221,16 +244,18 @@ const L: Record<Lang, Record<string, string>> = {
     mOther: 'Slack write: {method}',
     withWho: 'With:    ', whom: 'Who:     ', wasLine: 'Was:     ', becomesLine: 'Becomes: ', empty: '(empty)',
     messageAt: 'the message of {when}', msgNoText: '(no text: an attachment or blocks)', msgUnread: 'the message text was not read',
-    andMore: 'and {n} more', paramsHead: 'Parameters:', notAnId: 'not an id', notRead: 'not read', notGiven: 'not given',
+    andMore: 'and {n} more — all {total} are in the transcript above', paramsHead: 'Parameters:', notAnId: 'not an id', notRead: 'not read', notGiven: 'not given',
     denyNo: 'atlas-slack: declined on the card — nothing was sent',
     denyDismissed: 'atlas-slack: the approval dialog was closed (Esc) — nothing was sent; ask the person what to do next',
     denyRefused: 'atlas-slack: Claude Code refused to show the approval card ({why}) — nothing was sent. Do not shorten or split the text because of this refusal: the plugin builds the card, not you. Do not make this call again until the person says so: tell the person this reason.',
     denyNoTool: 'atlas-slack: Claude Code says this session has no question tool (AskUserQuestion), so no approval card can be shown — nothing was sent. Seen in a run without a terminal. Tell the person so: the send works from a session in a terminal tab.',
     denyNoAnswer: 'atlas-slack: the approval card got no answer ({why}) — nothing was sent; ask the person what to do next',
-    denyFixed: 'atlas-slack: the shortest card the module can build is {n} characters by its count against the Claude Code limit of {cap}: the head, the text or its «shown X of Y» line, the line that says the card is shortened (where it has lines to shorten), the door lines and the question. So there is no card — nothing was sent. Do not shorten the message text or the blocks: in that number the text already takes no more than its one line «shown X of Y», and the blocks are not in it. If your own declared checks (provenance.checks) are long, shorten them and call the send again. If anything else is long (the intention: line of the ledger file, a recipient or a file name, a new topic, description or name, the people of the call, a quoted message, the prior text of an edit), tell the person and change nothing.',
+    denyFixed: 'atlas-slack: the shortest card the module can build is {n} characters by its count against the Claude Code limit of {cap}: the head, the text or its «shown X of Y» line, the line that says the card is shortened (where it has lines to shorten), the door lines and the question. So there is no card — nothing was sent. Do not shorten the message text, the blocks or the attachments: in that number the text already takes no more than its one line «shown X of Y», and the blocks and the attachments are not in it. If your own declared checks (provenance.checks) are long, shorten them and call the send again. If anything else is long (the intention: line of the ledger file, a recipient or a file name, a new topic, description or name, the people of the call, a quoted message, the prior text of an edit), tell the person and change nothing.',
     denyRows: 'atlas-slack: the module would have to print {parts} above the card — {n} rows in all, against a limit of {max} — so there is no card and nothing was sent. Tell the person and do what the person chooses.',
     partText: 'the message text', partParam: 'the value of the param {key}', partCard: 'the whole card', partRows: '{what} ({n} rows)',
-    denyPrint: 'atlas-slack: the full text could not be printed above the card, so there is no card — nothing was sent; ask the person what to do next',
+    partPrior: 'the prior text of the message', partQuote: 'the message that the call points at', partPeople: 'the list of the people of the call',
+    denyPrint: 'atlas-slack: what the card cuts could not be printed above the card, so there is no card — nothing was sent; ask the person what to do next',
+    denyRowsHeld: 'That text stands in Slack already: no change to the call makes it shorter, and this door shows no card for it.',
     quote: '"{why}"', noReason: 'Claude Code named no reason',
     denyEdit: 'atlas-slack: edit from the person — «{t}». Nothing was sent: rework the message with this edit and call the send again (a new card).',
   },
@@ -240,7 +265,8 @@ type SlackInput = {
   method?: string
   as_bot?: boolean
   params?: {
-    channel?: string; text?: string; thread_ts?: string; reply_broadcast?: unknown; blocks?: unknown[]; post_at?: unknown
+    channel?: string; text?: string; thread_ts?: string; reply_broadcast?: unknown; blocks?: unknown; post_at?: unknown
+    attachments?: unknown
     ts?: unknown; user?: unknown; file?: unknown; content?: unknown; filename?: unknown; title?: unknown
     initial_comment?: unknown; attribution?: unknown; file_uploads?: unknown[]
   }
@@ -270,7 +296,14 @@ const SENTENCE = new RegExp(
 // `было: …` / `was: …` — the prior text of a chat.update, read by the door before the prompt.
 const LEDGER_RE = /^ledger: (✅|☑|⚠) (.*)$/
 const INTENTION_RE = /^intention: (.+)$/
-const WAS_RE = /^(?:было|was): (.*)$/
+// The payload may be empty: the door read a message with no text (`gateLines` drops the space after the colon).
+const WAS_RE = /^(?:было|was):(?: (.*))?$/
+// `prior: {json}` — the whole prior text of a chat.update, on the line directly above the gate's `was:` line
+// (gate.py `prior_line`). `s` lets `.` cross a line separator inside a JSON string (this gate escapes them). The module
+// reads the line only where the technical line carries `TECH_PRIOR` in its place: a gate that writes the line
+// writes it for every edit, so the line above `was:` is then the gate's own and never a line of the message text.
+const PRIOR_RE = /^prior: (\{.*\})$/s
+const TECH_PRIOR = 'prior json'
 
 // Content checks a send to others is expected to declare; absent ones are listed as not done. A ledger
 // audit (`cicero`) is expected only where the profile has a ledger (the gate then prints a ledger line);
@@ -286,20 +319,32 @@ function fmt(s: string, vars: Record<string, string | number>): string {
   return s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''))
 }
 
-/** A param that the compact card cut at `PARAM_CAP`: its key, its whole value as the card's line writes it, and
- *  how many characters (`.length`) of that value the card shows. */
+/** A line that a card cut at `PARAM_CAP`: its key, its whole value as the card's line writes it, and how many
+ *  characters (`.length`) of that value the card shows. On a compact card it is a param. On a core card it is the
+ *  JSON of a block the card has no words for (`blocks[2]`), or the fields of a block or an attachment that its
+ *  words do not carry (`blocks[2]: other fields`). */
 export type CutParam = { key: string; value: string; shown: number }
+
+/** Something that the head of a card cuts and the module prints whole above the card: the people of a call past
+ *  `NAMES_SHOWN`, the prior text of an edit past `WAS_CAP`, the message behind a delete past `QUOTE_CAP`. `what`
+ *  names it in the deny of a print that is too long; `rows` are the rows of the print, its head row first. `held`
+ *  marks a text that stands in Slack already (the prior text, the message of a delete): no change to the call makes
+ *  its print shorter, and the deny of a print that is too long says so. The last guard never cuts a head line, so
+ *  this print stands beside the whole card's print, not inside it. */
+export type AbovePrint = { what: string; rows: string[]; held?: boolean }
 
 /** A card as the module asks it, and what it cuts.
  *  - `card`: the question; `''` where `over` is set. `lang`: the card's language.
  *  - `text`, `shown`: the message text, and how many of its characters (`.length`) the card shows.
- *  - `full`: the card with nothing cut (the text and every param whole), only where the last guard shortened it.
- *  - `params`: the params that the compact card cut, only where some were cut.
+ *  - `full`: the card with nothing cut in its text and its middle lines, only where the last guard shortened it.
+ *  - `params`: the lines that the card cut at `PARAM_CAP`, only where some were cut.
+ *  - `above`: what the head of the card cuts, only where it cut something.
  *  - `over`: set where even the shortest card the module can build runs over `ASK_CAP`; its value is that card's
  *    length by the module's count (`askLength`). That card is the head, the text or its «shown X of Y» line, the
  *    note that the card is shortened (where it has lines to shorten), the door lines and the question. Then there
  *    is no card: the module denies the call. */
-export type CardPlan = { card: string; lang: Lang; text: string; shown: number; full?: string; params?: CutParam[]; over?: number }
+export type CardPlan = { card: string; lang: Lang; text: string; shown: number; full?: string; params?: CutParam[]
+  above?: AbovePrint[]; over?: number }
 
 /** The plan of a card from its parts: the head (down to the text's label), the message text (or the words for no
  *  text), the lines that the last guard may shorten (blocks, the thread line, params), and the door lines with the
@@ -518,31 +563,40 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
   const asBot = Boolean(input.as_bot)
   const sender = m?.[1] ?? (asBot ? t.defaultBot : t.defaultSender)
   const botName = /💙 (\S+?)\.?$/.exec(m?.[3] ?? '')?.[1] ?? t.defaultBot!
-  const targetRaw = (m?.[2] ?? input.params?.channel ?? '?')
+  // without the gate's sentence the values come from the call: one line each, whatever they hold
+  const targetRaw = m?.[2] ?? oneLine(plain(input.params?.channel ?? '?'))
   const unresolved = /\(unresolved\)/.test(targetRaw) || !m
   const target = targetRaw.replace(
     / \(в тред\)| \+ в канал| \(in thread\)| \+ also to the channel| · отложено на .*$| · scheduled for .*$| · правка сообщения от .*$| · edit of the message from .*$| · видно только .*$| · visible only to .*$| · \/me$/g,
     '')
 
-  const method = input.method ?? ''
+  const method = typeof input.method === 'string' ? input.method : ''
   const thread = Boolean(input.params?.thread_ts)
-  const broadcast = String(input.params?.reply_broadcast ?? '').toLowerCase() === 'true'
+  // `true` and `1` are a broadcast for the gate (gate.py), so they are one here. Where the two still read a value
+  // differently (spaces around it), the card names the wider place.
+  const broadcast = isTrue(input.params?.reply_broadcast)
   const place = thread ? (broadcast ? t.threadChannel : t.thread) : t.chat
-  const editTime = method === 'chat.update' ? (whenText(input.params?.ts, lang) ?? String(input.params?.ts ?? '?')) : ''
+  const editTime = method === 'chat.update' ? (whenText(input.params?.ts, lang) ?? oneLine(plain(input.params?.ts ?? '?'))) : ''
   const format = method === 'chat.update' ? fmt(t.edit!, { when: editTime })
-    : method === 'chat.postEphemeral' ? fmt(t.ephemeral!, { user: viewerText(targetRaw, lang) ?? String(input.params?.user ?? '?') })
+    : method === 'chat.postEphemeral' ? fmt(t.ephemeral!, { user: viewerText(targetRaw, lang) ?? oneLine(plain(input.params?.user ?? '?')) })
     : method === 'chat.meMessage' ? `${place} · ${t.meFmt}`
     : method === 'files.uploadV2' ? `${t.upload} · ${place}`
     : place
-  const when = method === 'chat.scheduleMessage' ? (whenText(input.params?.post_at, lang) ?? String(input.params?.post_at)) : t.now
+  const when = method === 'chat.scheduleMessage' ? (whenText(input.params?.post_at, lang) ?? oneLine(plain(input.params?.post_at))) : t.now
 
   const upload = method === 'files.uploadV2'
   const rawText = upload ? input.params?.initial_comment : input.params?.text
   const text = typeof rawText === 'string' ? rawText : ''
-  const blocks = Array.isArray(input.params?.blocks) ? input.params!.blocks! : []
-  const blockLines = blocks.length ? [fmt(t.blocks!, { n: blocks.length }), ...blocksText(blocks, t)] : []
-  const noText = upload ? t.noComment! : blocks.length ? '' : fmt(t.noText!, { n: 0 })
-  const fileLine = upload ? fileText(input.params ?? {}, targetRaw, m?.[0] ?? first) : null
+  // The blocks and the attachments of the call, in words. `rich(cap, cut)` gives their lines with every JSON line
+  // cut at `cap`: the card takes them cut at `PARAM_CAP`, the print of the whole card takes them whole.
+  const cutLines: CutParam[] = []
+  const rich = (cap: number, cut?: CutParam[]): string[] => [
+    ...listLines('blocks', input.params?.blocks, t, cap, cut),
+    ...listLines('attachments', input.params?.attachments, t, cap, cut),
+  ]
+  const richLines = rich(PARAM_CAP, cutLines)
+  const noText = upload ? t.noComment! : richLines.length ? '' : fmt(t.noText!, { n: 0 })
+  const fileLine = upload ? oneLine(fileText(input.params ?? {}, targetRaw, m?.[0] ?? first)) : null
 
   const checks = input.provenance?.checks ?? {}
   // Read the gate's trailer from the end: technical line, then intention?, ledger?, ⚠ policy?, checks?;
@@ -555,8 +609,12 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
   // `class X · policy V · checks waived · …` — the token sits right after the policy on the gate's own last line
   // (required_checks_exempt, 0.8.2); a position, not a substring, so a comm id or a message text cannot forge it
   const tech = (lines[lines.length - 1] ?? '').split(' · ')
-  const waived = lines.length > 1 && tech[0]!.startsWith('class ') && tech[1]?.startsWith('policy ') === true
-    && tech[2] === 'checks waived'
+  const techOwn = lines.length > 1 && tech[0]!.startsWith('class ') && tech[1]?.startsWith('policy ') === true
+  const waived = techOwn && tech[2] === 'checks waived'
+  // `prior json` right after the policy (and the waiver): this gate writes a `prior:` line above every `was:` line.
+  // A position too, for the same reason: every caller-supplied value of the line (a comm id, a param key) sits after it.
+  const priorWritten = techOwn && tech[waived ? 3 : 2] === TECH_PRIOR
+  let prior: PriorFact | undefined
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i]!
     if (i === lines.length - 1 && l.startsWith('class ')) continue
@@ -568,7 +626,12 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
     if (l.startsWith('checks:')) { seenLedgerOrBelow = false; continue }
     // the prior text sits just above checks — one line, read by the door; a second match is message text
     const asWas: RegExpExecArray | null = method === 'chat.update' && was === undefined ? WAS_RE.exec(l) : null
-    if (asWas) { was = asWas[1]; seenLedgerOrBelow = false; continue }
+    if (asWas) {
+      was = asWas[1] ?? ''
+      seenLedgerOrBelow = false
+      if (priorWritten && i > 0) prior = priorFact(lines[i - 1]!)
+      continue
+    }
     break
   }
   if (!ledgerLine) intention = undefined          // an intention line is only trusted under a ledger line
@@ -586,13 +649,43 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
     ...(waived ? [`${t.waived} ${WARN} ${t.waivedWhy}`] : []),
     ...(input.provenance?.resend ? [`${t.resend} ${WARN}`] : []),
   ].join(' · ')
-  const label = (k: string) => (CHECK_KEY[k] ? t[CHECK_KEY[k]!]! : k)
+  // an own key only: a check named `constructor` or `__proto__` must not read the table's prototype
+  const label = (k: string): string => {
+    const known = own(CHECK_KEY, k)
+    return known !== undefined ? t[known]! : k
+  }
   const declared = Object.entries(checks).filter(([, v]) => v !== undefined && v !== null && v !== '')
-  const done = declared.map(([k, v]) => `${label(k)} — ${String(v)}`)
+  // a declared check is the caller's text: on one line, so it cannot start a line beside the door line
+  const done = declared.map(([k, v]) => `${oneLine(label(k))} — ${oneLine(plain(v))}`)
   const expected = EXPECTED_CHECKS
   const missing = expected.filter(k => !declared.some(([d]) => d === k)).map(label)
 
   const edit = method === 'chat.update'
+  // The prior text of an edit, on one line. Where the gate handed over the whole text (`prior`), the card takes it
+  // from there and never from the `was:` line, which the gate cuts by a count of its own. A text longer than
+  // `WAS_CAP` on its line shows its head and says how much of the text that is, and the module prints the whole text
+  // above the card. A prior that the door read is never taken for «not read», whatever sign it starts with; without
+  // the gate's `prior:` line the `⚠` of the `was:` line still says so. A message with no text reads «(empty)».
+  const above: AbovePrint[] = []
+  let wasLines: string[] = []
+  if (edit) {
+    const flat = was !== undefined && prior ? oneLine(prior.text) : ''
+    if (prior && (flat.length > WAS_CAP || prior.truncated)) {
+      const shown = headOf(flat, WAS_CAP).trimEnd()
+      const y = prior.text.length
+      wasLines = [shown, '… ' + fmt(prior.truncated ? t.shownOfFirst! : t.shownOf!, { x: shown.length, y })]
+      above.push({ what: t.partPrior!, held: true, rows: [
+        fmt(prior.truncated ? t.fullPriorHeadFirst! : t.fullPriorHead!, { y, x: shown.length }), ...logLines(prior.text)] })
+    } else if (prior) {
+      // the whole text on one line, by the module's own fold: the gate folds in another way, and its `was:` line
+      // can be a cut of a text that fits here (a text with marks that show nothing)
+      wasLines = [flat === '' ? t.empty! : flat]
+    } else {
+      wasLines = [was === undefined ? `${BAD} ${t.wasUnread}`
+        : was.startsWith('⚠') ? `${BAD} ${was.replace(/^⚠\s*/, '')}`
+        : was === '' ? t.empty! : was]
+    }
+  }
   // The card in four parts: the head down to the text's label, the text, the lines the last guard may shorten,
   // and the door lines with the question. The text gets the room that the other three leave of the limit.
   const head = [
@@ -601,7 +694,7 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
     ...(intention ? [`${t.intention}${intention}`] : []),
     ...(fileLine ? [`${t.file}${fileLine}`] : []),
     '',
-    ...(edit ? [t.was!, was === undefined ? `${BAD} ${t.wasUnread}` : was.startsWith('⚠') ? `${BAD} ${was.replace(/^⚠\s*/, '')}` : was, '', t.becomes!] : [t.text!]),
+    ...(edit ? [t.was!, ...wasLines, '', t.becomes!] : [t.text!]),
   ]
   const doorLines = [
     '',
@@ -611,41 +704,484 @@ export function planCard(input: SlackInput, reason: string | undefined): CardPla
     '',
     t.ask!,
   ]
-  const middle = [
-    ...blockLines,
-    ...(input.params?.thread_ts && !edit ? [fmt(t.inThread!, { ts: input.params.thread_ts })] : []),
-  ]
-  return planParts(head, text, noText, middle, doorLines, lang)
+  const threadLine = input.params?.thread_ts && !edit ? [fmt(t.inThread!, { ts: oneLine(plain(input.params.thread_ts)) })] : []
+  const middle = [...richLines, ...threadLine]
+  const fullMiddle = cutLines.length ? [...rich(Number.POSITIVE_INFINITY), ...threadLine] : middle
+  return withCuts(planParts(head, text, noText, middle, doorLines, lang, fullMiddle), cutLines, above)
+}
+
+/** A value of the call as text, whatever JSON it is: a string as it is, anything else as its JSON. It calls no
+ *  method of the value (`String()` of an object whose `toString` is no function throws). */
+function plain(v: unknown): string {
+  if (typeof v === 'string') return v
+  try {
+    return JSON.stringify(v) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/** A plan with what the card cut beside the text: the lines cut at `PARAM_CAP`, and what the head cut. */
+function withCuts(plan: CardPlan, params: CutParam[], above: AbovePrint[]): CardPlan {
+  return { ...plan, ...(params.length ? { params } : {}), ...(above.length ? { above } : {}) }
+}
+
+/** The whole prior text of an edit, as the gate hands it over on its `prior:` line: the text as the door read it,
+ *  and whether the door read only its first characters (`prior.py` reads at most 20,000). */
+type PriorFact = { text: string; truncated: boolean }
+
+function priorFact(line: string): PriorFact | undefined {
+  const m = PRIOR_RE.exec(line)
+  if (!m) return undefined
+  try {
+    const o = JSON.parse(m[1]!) as Record<string, unknown> | null
+    if (!o || typeof o !== 'object' || Array.isArray(o) || typeof o.text !== 'string') return undefined
+    return { text: o.text, truncated: o.truncated === true }
+  } catch {
+    return undefined
+  }
 }
 
 type AnyParams = Record<string, unknown>
+type Obj = Record<string, unknown>
 
-/** A readable rendering of Block Kit blocks — what the recipient sees instead of `text` (Codex review 2026-10-31).
- *  header / section (+ fields) / context carry their text; divider, image are named; anything else is
- *  flagged as not rendered here, so the person knows what the card does not show. */
-export function blocksText(blocks: unknown[], t: Record<string, string>): string[] {
-  const txt = (o: unknown): string => (o && typeof o === 'object' && typeof (o as { text?: unknown }).text === 'string')
-    ? (o as { text: string }).text : typeof o === 'string' ? o : ''
-  const out: string[] = []
-  for (const b of blocks) {
-    const blk = (b ?? {}) as { type?: string; text?: unknown; fields?: unknown[]; elements?: unknown[]; alt_text?: unknown; title?: unknown }
-    switch (blk.type) {
-      case 'header': out.push(`# ${txt(blk.text)}`); break
-      case 'section': {
-        const main = txt(blk.text)
-        const fields = Array.isArray(blk.fields) ? blk.fields.map(txt).filter(Boolean) : []
-        if (main) out.push(main)
-        if (fields.length) out.push(fields.map(f => `• ${f}`).join('\n'))
-        if (!main && !fields.length) out.push(fmt(t.blockHidden!, { type: 'section' }))
-        break
-      }
-      case 'context': out.push(Array.isArray(blk.elements) ? blk.elements.map(txt).filter(Boolean).join(' · ') : ''); break
-      case 'divider': out.push('———'); break
-      case 'image': out.push(`[image: ${txt(blk.alt_text) || txt(blk.title) || '…'}]`); break
-      default: out.push(fmt(t.blockHidden!, { type: String(blk.type ?? '?') }))
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
+
+/** The path of a field inside its block or its attachment: `accessory.url`, `elements[2].text`. */
+const sub = (path: string, k: string): string => (path ? `${path}.${k}` : k)
+
+/** The fields of one block or one attachment that its words on the card do not carry: `path=json` for each. The
+ *  card writes them on one line under the words, so no field of the call is missing from the card and the print. */
+type Rest = string[]
+
+/** Adds lines to a list one by one: a spread into `push` passes every line as an argument of one call, and a
+ *  list of the call's own size (a text of very many lines) can be more than the engine takes. */
+function add(out: string[], more: readonly string[]): void {
+  for (const l of more) out.push(l)
+}
+
+function restPush(rest: Rest, path: string, v: unknown): void {
+  rest.push(`${path}=${JSON.stringify(v) ?? String(v)}`)
+}
+
+/** Every field of `o` that is not in `known` goes to `rest`. */
+function leftover(o: Obj, known: readonly string[], path: string, rest: Rest): void {
+  for (const k of Object.keys(o)) {
+    if (known.includes(k) || o[k] === undefined || o[k] === null) continue
+    restPush(rest, sub(path, k), o[k])
+  }
+}
+
+/** A field that the card reads as one string: a string, a number or a boolean. Any other value goes to `rest`. */
+function str(o: Obj, k: string, path: string, rest: Rest): string {
+  const v = o[k]
+  if (typeof v === 'string') return v
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v)
+  if (v !== undefined && v !== null) restPush(rest, sub(path, k), v)
+  return ''
+}
+
+/** A text of a block or an attachment that may run over lines: `\r\n` and `\r` become a line break, every other
+ *  control character a space. So such a text cannot move the cursor, and each of its lines is a line of the card. */
+function lined(s: string): string {
+  return s.replace(/\r\n?/g, '\n').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ' ')
+}
+
+/** The text of a Block Kit text object (`plain_text`, `mrkdwn`), or of a plain string; `path` is the value's own
+ *  path. Its `type`, `emoji` and `verbatim` say how Slack draws the text: the card does not show them. */
+function textOf(v: unknown, path: string, rest: Rest): string {
+  if (typeof v === 'string') return lined(v)
+  if (isObj(v) && typeof v.text === 'string') {
+    leftover(v, ['type', 'text', 'emoji', 'verbatim'], path, rest)
+    return lined(v.text)
+  }
+  if (v !== undefined && v !== null) restPush(rest, path, v)
+  return ''
+}
+
+/** An image in words: its alt text and its title, then its address. */
+function imageText(o: Obj, path: string, rest: Rest): string {
+  const name = [oneLine(str(o, 'alt_text', path, rest)), oneLine(textOf(o.title, sub(path, 'title'), rest))].filter(Boolean).join(' · ')
+  const url = oneLine(str(o, 'image_url', path, rest))
+  leftover(o, ['type', 'block_id', 'alt_text', 'title', 'image_url'], path, rest)
+  return `[image: ${name || '…'}${url ? ` → ${url}` : ''}]`
+}
+
+/** One element of a block in words; `path` is its own path inside the block. A text is its text. An image is its alt
+ *  text and its address. A button is its label, where a click leads (`url`) and what it sends to the app (`value`,
+ *  `action_id`), with its style. An element of any other type is named by its type, and all its fields go to `rest`. */
+function elementText(el: unknown, path: string, rest: Rest, t: Record<string, string>): string {
+  if (typeof el === 'string') return lined(el)
+  if (!isObj(el)) {
+    if (el !== undefined && el !== null) restPush(rest, path, el)
+    return ''
+  }
+  switch (el.type) {
+    case 'plain_text': case 'mrkdwn': return textOf(el, path, rest)
+    case 'image': return imageText(el, path, rest)
+    case 'button': {
+      const label = oneLine(textOf(el.text, sub(path, 'text'), rest))
+      const url = oneLine(str(el, 'url', path, rest))
+      const more = ['value', 'action_id', 'style'].map(k => [k, oneLine(str(el, k, path, rest))] as const).filter(([, v]) => v.length > 0)
+      leftover(el, ['type', 'text', 'url', 'value', 'action_id', 'style'], path, rest)
+      return `[${t.button} «${label}»${url ? ` → ${url}` : ''}${more.map(([k, v]) => ` · ${k}=${v}`).join('')}]`
+    }
+    default: {
+      // a type that is no word goes to `rest` with the other fields: `[?]` alone would lose it
+      const type = typeof el.type === 'string' ? oneLine(el.type) : ''
+      leftover(el, type ? ['type'] : [], path, rest)
+      return `[${type || '?'}]`
     }
   }
+}
+
+/** A rich-text style as marks around the text: code, bold, italic, strike. Any other style goes to `rest`. */
+function styled(text: string, style: unknown, path: string, rest: Rest): string {
+  if (style === undefined || style === null) return text
+  if (!isObj(style)) {
+    restPush(rest, path, style)
+    return text
+  }
+  leftover(style, ['bold', 'italic', 'strike', 'code'], path, rest)
+  let s = text
+  if (style.code === true) s = '`' + s + '`'
+  if (style.bold === true) s = `*${s}*`
+  if (style.italic === true) s = `_${s}_`
+  if (style.strike === true) s = `~${s}~`
+  return s
+}
+
+/** The inline elements of one rich-text part as one text: words with their style marks, a link with its address,
+ *  a mention by its id, an emoji by its name. An element of another type goes to `rest`. */
+function richInline(els: unknown, path: string, rest: Rest): string {
+  if (!Array.isArray(els)) {
+    if (els !== undefined && els !== null) restPush(rest, path, els)
+    return ''
+  }
+  return els.map((e, i) => {
+    const at = `${path}[${i}]`
+    if (!isObj(e)) {
+      restPush(rest, at, e)
+      return ''
+    }
+    const style = (s: string): string => styled(s, e.style, sub(at, 'style'), rest)
+    switch (e.type) {
+      case 'text':
+        leftover(e, ['type', 'text', 'style'], at, rest)
+        return style(lined(str(e, 'text', at, rest)))
+      case 'link': {
+        const url = oneLine(str(e, 'url', at, rest))
+        const label = lined(str(e, 'text', at, rest))
+        leftover(e, ['type', 'url', 'text', 'style'], at, rest)
+        return style(label && label !== url ? `${label} (${url})` : url)
+      }
+      case 'emoji':
+        leftover(e, ['type', 'name', 'unicode'], at, rest)
+        return `:${oneLine(str(e, 'name', at, rest))}:`
+      case 'user':
+        leftover(e, ['type', 'user_id', 'style'], at, rest)
+        return style(`@${oneLine(str(e, 'user_id', at, rest))}`)
+      case 'usergroup':
+        leftover(e, ['type', 'usergroup_id', 'style'], at, rest)
+        return style(`@${oneLine(str(e, 'usergroup_id', at, rest))}`)
+      case 'channel':
+        leftover(e, ['type', 'channel_id', 'style'], at, rest)
+        return style(`#${oneLine(str(e, 'channel_id', at, rest))}`)
+      case 'broadcast':
+        leftover(e, ['type', 'range', 'style'], at, rest)
+        return style(`@${oneLine(str(e, 'range', at, rest))}`)
+      default:
+        restPush(rest, at, e)
+        return ''
+    }
+  }).join('')
+}
+
+/** A `rich_text` block as lines: a section as its text, a list with a bullet or a number for each item, a quote
+ *  with `> ` before each line, preformatted text between code fences. The `border` of a part is how Slack draws it:
+ *  the card does not show it. A part of another type goes to `rest`. */
+function richTextLines(blk: Obj, rest: Rest): string[] {
+  const out: string[] = []
+  if (!Array.isArray(blk.elements)) {
+    if (blk.elements !== undefined && blk.elements !== null) restPush(rest, 'elements', blk.elements)
+    return out
+  }
+  blk.elements.forEach((el, i) => {
+    const at = `elements[${i}]`
+    if (!isObj(el)) {
+      restPush(rest, at, el)
+      return
+    }
+    const inner = sub(at, 'elements')
+    switch (el.type) {
+      case 'rich_text_section':
+        leftover(el, ['type', 'elements'], at, rest)
+        out.push(richInline(el.elements, inner, rest))
+        break
+      case 'rich_text_list': {
+        const known = ['type', 'elements', 'border']
+        const ordered = el.style === 'ordered'
+        if (ordered || el.style === 'bullet') known.push('style')
+        const depth = typeof el.indent === 'number' && el.indent >= 0 && el.indent <= 8 ? el.indent : 0
+        if (typeof el.indent === 'number' && depth === el.indent) known.push('indent')
+        const offset = typeof el.offset === 'number' && Number.isInteger(el.offset) && el.offset >= 0 ? el.offset : 0
+        if (ordered && typeof el.offset === 'number' && offset === el.offset) known.push('offset')
+        leftover(el, known, at, rest)
+        const items = Array.isArray(el.elements) ? el.elements : []
+        if (!Array.isArray(el.elements) && el.elements !== undefined && el.elements !== null) restPush(rest, inner, el.elements)
+        items.forEach((item, j) => {
+          const it = `${inner}[${j}]`
+          let body = ''
+          if (isObj(item) && item.type === 'rich_text_section') {
+            leftover(item, ['type', 'elements'], it, rest)
+            body = richInline(item.elements, sub(it, 'elements'), rest)
+          } else restPush(rest, it, item)
+          out.push(`${'  '.repeat(depth)}${ordered ? `${offset + j + 1}.` : '•'} ${body}`)
+        })
+        break
+      }
+      case 'rich_text_quote':
+        leftover(el, ['type', 'elements', 'border'], at, rest)
+        out.push(richInline(el.elements, inner, rest).split('\n').map(l => `> ${l}`).join('\n'))
+        break
+      case 'rich_text_preformatted': {
+        const known = ['type', 'elements', 'border']
+        if (typeof el.language === 'string') known.push('language')
+        leftover(el, known, at, rest)
+        out.push('```' + (typeof el.language === 'string' ? oneLine(el.language) : '') + '\n' + richInline(el.elements, inner, rest) + '\n```')
+        break
+      }
+      default:
+        restPush(rest, at, el)
+    }
+  })
+  return out
+}
+
+/** One block in words, or `[]` where the card has no words for its type. `rest` gets every field of the block that
+ *  the words do not carry. A block's `block_id` is its name for the app: the card does not show it. */
+function blockWords(blk: Obj, rest: Rest, t: Record<string, string>): string[] {
+  const out: string[] = []
+  const elements = (): unknown[] => {
+    if (Array.isArray(blk.elements)) return blk.elements
+    if (blk.elements !== undefined && blk.elements !== null) restPush(rest, 'elements', blk.elements)
+    return []
+  }
+  switch (blk.type) {
+    case 'header': {
+      leftover(blk, ['type', 'block_id', 'text'], '', rest)
+      const title = textOf(blk.text, 'text', rest)
+      if (title) out.push(`# ${title}`)
+      break
+    }
+    case 'section': {
+      leftover(blk, ['type', 'block_id', 'text', 'fields', 'accessory'], '', rest)
+      const main = textOf(blk.text, 'text', rest)
+      if (main) out.push(main)
+      if (Array.isArray(blk.fields)) {
+        const fields = blk.fields.map((f, i) => textOf(f, `fields[${i}]`, rest)).filter(Boolean)
+        if (fields.length) out.push(fields.map(f => `• ${f}`).join('\n'))
+      } else if (blk.fields !== undefined && blk.fields !== null) restPush(rest, 'fields', blk.fields)
+      // what stands beside the section's text: a button with where it leads, an image, a menu
+      const beside = elementText(blk.accessory, 'accessory', rest, t)
+      if (beside) out.push(`↳ ${beside}`)
+      break
+    }
+    case 'context': {
+      leftover(blk, ['type', 'block_id', 'elements'], '', rest)
+      const parts = elements().map((el, i) => elementText(el, `elements[${i}]`, rest, t)).filter(Boolean)
+      if (parts.length) out.push(parts.join(' · '))
+      break
+    }
+    case 'divider':
+      leftover(blk, ['type', 'block_id'], '', rest)
+      out.push('———')
+      break
+    case 'image':
+      out.push(imageText(blk, '', rest))
+      break
+    case 'actions':
+      leftover(blk, ['type', 'block_id', 'elements'], '', rest)
+      elements().forEach((el, i) => {
+        const line = elementText(el, `elements[${i}]`, rest, t)
+        if (line) out.push(line)
+      })
+      break
+    case 'rich_text':
+      leftover(blk, ['type', 'block_id', 'elements'], '', rest)
+      add(out, richTextLines(blk, rest))
+      break
+    case 'markdown': {
+      leftover(blk, ['type', 'block_id', 'text'], '', rest)
+      const body = lined(str(blk, 'text', '', rest))
+      if (body) out.push(body)
+      break
+    }
+    case 'video': {
+      leftover(blk, ['type', 'block_id', 'title', 'video_url', 'description'], '', rest)
+      const title = oneLine(textOf(blk.title, 'title', rest))
+      const url = oneLine(str(blk, 'video_url', '', rest))
+      const about = textOf(blk.description, 'description', rest)
+      if (title || url) out.push(`[video: ${title || '…'}${url ? ` → ${url}` : ''}]`)
+      if (about) out.push(about)
+      break
+    }
+    default:
+      return []
+  }
   return out.filter(l => l.length > 0)
+}
+
+/** A value on one line of the card, at most `cap` characters (`.length`). A cut says how much it left out, and the
+ *  cut line goes into `cut` under `key`, so that the module prints its whole value above the card. */
+function cutFlat(key: string, flat: string, t: Record<string, string>, cap: number, cut?: CutParam[]): string {
+  if (flat.length <= cap) return flat
+  const head = headOf(flat, cap).trimEnd()
+  cut?.push({ key, value: flat, shown: head.length })
+  return head + '… ' + fmt(t.more!, { n: flat.length - head.length })
+}
+
+/** The `blocks` or the `attachments` of a call as card lines: a head line with their number, then each in words.
+ *  Slack takes either as a list or as a JSON string of a list, so a string that holds a list is read as that list.
+ *  A value that is no list is shown on one line as it came. `[]` where the call has none. */
+function listLines(key: 'blocks' | 'attachments', v: unknown, t: Record<string, string>, cap: number, cut?: CutParam[]): string[] {
+  let list: unknown = v
+  if (typeof v === 'string') {
+    try { list = JSON.parse(v) } catch { /* no JSON: shown as it came */ }
+  }
+  if (Array.isArray(list)) {
+    if (list.length === 0) return []
+    return key === 'blocks'
+      ? [fmt(t.blocks!, { n: list.length }), ...blocksText(list, t, cap, cut)]
+      : [fmt(t.attachments!, { n: list.length }), ...attachmentsText(list, t, cap, cut)]
+  }
+  if (v === undefined || v === null) return []
+  const raw = oneLine(typeof v === 'string' ? v : JSON.stringify(v) ?? String(v))
+  return raw ? [fmt(t.listRaw!, { key, raw: cutFlat(key, raw, t, cap, cut) })] : []
+}
+
+/** A readable rendering of Block Kit blocks — what the recipient sees instead of `text` (Codex review 2026-10-31).
+ *
+ *  In words: `header`, `section` (its text, its fields and what stands beside it: `accessory`), `context` (texts and
+ *  images), `divider`, `image`, `actions` (one line for each element), `rich_text` (sections, lists, quotes,
+ *  preformatted text), `markdown`, `video`. Under the words of a block one line names every field of the block that
+ *  the words do not carry, as `path=json`. A block of any other type, and a block whose words came out empty, is one
+ *  line with its JSON. So every field of a block is on the card, in words or as JSON, with these exceptions. Fields
+ *  that say how Slack draws or names a thing: the `type` of a block, an element, a text object or a rich-text part
+ *  that the card puts in words; a block's `block_id`; the `emoji` and `verbatim` of a text object; the `border` of a
+ *  rich-text part; the `unicode` of a rich-text emoji (its name is shown). Fields that hold nothing: a value of
+ *  `null`, an empty string, an empty list; a rich-text style that is not `true`. A value that the card writes on one
+ *  line (a label, an address, a button's `value`) is folded into one line, without control characters and without
+ *  the marks that reorder or hide text (`oneLine`).
+ *
+ *  A JSON line is at most `cap` characters; a longer one is cut, says how much it left out, and goes into `cut`, so
+ *  that the module prints its whole value above the card. `path` names the list in those keys (`blocks`, or
+ *  `attachments[0].blocks` for the blocks of an attachment). */
+export function blocksText(blocks: unknown[], t: Record<string, string>, cap: number = Number.POSITIVE_INFINITY,
+  cut?: CutParam[], path = 'blocks'): string[] {
+  const out: string[] = []
+  blocks.forEach((b, i) => {
+    const key = `${path}[${i}]`
+    const rest: Rest = []
+    const words = isObj(b) ? blockWords(b, rest, t) : []
+    if (words.length === 0) {
+      const type = isObj(b) && typeof b.type === 'string' && oneLine(b.type) ? oneLine(b.type) : '?'
+      out.push(fmt(t.blockJson!, { type, json: cutFlat(key, oneLine(JSON.stringify(b) ?? String(b)), t, cap, cut) }))
+      return
+    }
+    add(out, words)
+    if (rest.length) out.push(fmt(t.blockRest!, { rest: cutFlat(fmt(t.restKey!, { key }), oneLine(rest.join('; ')), t, cap, cut) }))
+  })
+  return out
+}
+
+/** The `attachments` of a message send in words, numbered. Of each attachment: its `pretext`, its author with the
+ *  author's link, its title with the title's link, its text, its fields, the addresses of its image and its thumb,
+ *  its footer, and its own blocks (`blocksText`). One more line names every other field of the attachment as
+ *  `path=json` (its `fallback`, its `color`, its `ts`, legacy `actions`, …), cut at `cap` as a block's JSON line is.
+ *  The `short` flag of a field says how Slack lays the field out: the card does not show it. Every line after the
+ *  first one of an attachment is indented under its number. */
+export function attachmentsText(atts: unknown[], t: Record<string, string>, cap: number = Number.POSITIVE_INFINITY,
+  cut?: CutParam[]): string[] {
+  const out: string[] = []
+  atts.forEach((a, i) => {
+    const key = `attachments[${i}]`
+    const lines: string[] = []
+    const rest: Rest = []
+    if (isObj(a)) {
+      const one = (k: string): string => oneLine(str(a, k, '', rest))
+      const pair = (x: string, y: string): void => { if (x || y) lines.push([x, y].filter(Boolean).join(' — ')) }
+      const pretext = lined(str(a, 'pretext', '', rest))
+      if (pretext) lines.push(pretext)
+      pair(one('author_name'), one('author_link'))
+      pair(one('title'), one('title_link'))
+      const text = lined(str(a, 'text', '', rest))
+      if (text) lines.push(text)
+      if (Array.isArray(a.fields)) {
+        a.fields.forEach((f, j) => {
+          const at = `fields[${j}]`
+          if (!isObj(f)) {
+            restPush(rest, at, f)
+            return
+          }
+          const title = oneLine(str(f, 'title', at, rest))
+          const value = lined(str(f, 'value', at, rest))
+          leftover(f, ['title', 'value', 'short'], at, rest)
+          if (title || value) lines.push(`• ${title}${title && value ? ': ' : ''}${value}`)
+        })
+      } else if (a.fields !== undefined && a.fields !== null) restPush(rest, 'fields', a.fields)
+      const image = one('image_url')
+      if (image) lines.push(`[image → ${image}]`)
+      const thumb = one('thumb_url')
+      if (thumb) lines.push(`[thumb → ${thumb}]`)
+      const footer = one('footer')
+      if (footer) lines.push(footer)
+      if (Array.isArray(a.blocks)) {
+        if (a.blocks.length) {
+          lines.push(fmt(t.blocks!, { n: a.blocks.length }))
+          add(lines, blocksText(a.blocks, t, cap, cut, `${key}.blocks`))
+        }
+      } else if (a.blocks !== undefined && a.blocks !== null) restPush(rest, 'blocks', a.blocks)
+      leftover(a, ['pretext', 'author_name', 'author_link', 'title', 'title_link', 'text', 'fields', 'image_url', 'thumb_url',
+        'footer', 'blocks'], '', rest)
+      if (rest.length) lines.push(fmt(t.attRest!, { rest: cutFlat(fmt(t.restKey!, { key }), oneLine(rest.join('; ')), t, cap, cut) }))
+    } else {
+      // not an object: as it came, so that the card still names it
+      lines.push(cutFlat(key, oneLine(JSON.stringify(a) ?? String(a)), t, cap, cut))
+    }
+    if (lines.length === 0) lines.push('{}')
+    const mark = `${i + 1}) `
+    const pad = ' '.repeat(mark.length)
+    add(out, lines.join('\n').split('\n').map((l, k) => (k === 0 ? mark : pad) + l))
+  })
+  return out
+}
+
+/** The message behind a reaction, a pin or a delete, as the card quotes it under «Where»: one line of at most
+ *  `QUOTE_CAP` characters. Where the gate handed over the whole text (`full`: a delete) and its one line is longer,
+ *  the card shows the head and says how much of the text that is, and the module prints the whole text above the
+ *  card (`above`). Where the gate gave only the length of the text (`len`: a reaction, a pin), the card says how
+ *  much it shows and the module prints nothing: such a call leaves the message as it is. */
+function quoteLines(msg: NonNullable<Facts['msg']>, indent: string, t: Record<string, string>, above: AbovePrint[]): string[] {
+  if (typeof msg.full === 'string') {
+    const flat = oneLine(msg.full)
+    if (flat.length > QUOTE_CAP || msg.truncated) {
+      const shown = headOf(flat, QUOTE_CAP).trimEnd()
+      const y = msg.full.length
+      above.push({ what: t.partQuote!, held: true, rows: [
+        fmt(msg.truncated ? t.fullQuoteHeadFirst! : t.fullQuoteHead!, { y, x: shown.length }), ...logLines(msg.full)] })
+      return [`${indent}«${shown}»`, `${indent}… ${fmt(msg.truncated ? t.shownOfFirst! : t.shownOf!, { x: shown.length, y })}`]
+    }
+    return [`${indent}${flat ? `«${flat}»` : t.msgNoText}`]
+  }
+  const text = msg.text ? oneLine(msg.text) : ''
+  if (!text) return [`${indent}${t.msgNoText}`]
+  if (typeof msg.len === 'number') {
+    // the gate's preview ends with its own «…» where it is a cut
+    const shown = text.replace(/…$/, '').trimEnd()
+    if (msg.len > shown.length) return [`${indent}«${shown}»`, `${indent}… ${fmt(t.shownOnly!, { x: shown.length, y: msg.len })}`]
+  }
+  return [`${indent}«${text}»`]
 }
 
 // A transitional write the card names in words. `conversations.open` picks its line by what the call
@@ -677,7 +1213,18 @@ const STATE_FIELD: Record<string, string> = {
   'conversations.setTopic': 'topic', 'conversations.setPurpose': 'purpose', 'conversations.rename': 'name',
 }
 const ID_KEYS = ['channel', 'channel_id', 'channels', 'users', 'user', 'user_id', 'user_ids']   // facts.py ID_KEYS
-export const NAMES_SHOWN = 12     // facts.py MAX_USERS: the gate looks up that many people
+// The people that a card names on its own line. The gate looks up more (facts.py MAX_USERS); the module prints
+// every name of a longer list above the card, `NAMES_ROW` on a row.
+export const NAMES_SHOWN = 12
+export const NAMES_ROW = 10
+/** Where the module holds the whole prior text of an edit (the gate's `prior:` line): the most of it that the card
+ *  shows on its «Was» line, in `.length` of the text on one line. Without that line the card shows the gate's own
+ *  `was:` line, which the gate cuts at 400 characters by its own count (gate.py TEXT_BLOCK, in code points). */
+export const WAS_CAP = 400
+/** Where the module holds the whole message behind a delete (`msg.full`): the most of it that the card quotes, in
+ *  `.length` of the text on one line. Otherwise the card quotes the gate's preview, which the gate cuts at 200
+ *  characters by its own count (facts.py PREVIEW_MAX, in code points: up to 400 in `.length`). */
+export const QUOTE_CAP = 200
 // One remaining param on its line, in `.length`: a cap of its own, not the question limit. The card as a whole is
 // still measured in the module's count (`fitQuestion`).
 export const PARAM_CAP = 300
@@ -689,11 +1236,12 @@ export type Facts = {
   unresolved?: string[]
   was?: Record<string, string>
   was_error?: string
-  msg?: { by?: string; bot?: boolean; text?: string }
+  msg?: { by?: string; bot?: boolean; text?: string; len?: number; full?: string; truncated?: boolean }
   msg_error?: string
 }
 
-// One line of the reason. `s` lets `.` cross a line separator that JSON leaves raw inside a string.
+// One line of the reason. `s` lets `.` cross a line separator that JSON leaves raw inside a string: a gate of before
+// the escapes of `facts.json_line` writes one so.
 const FACTS_RE = /^facts: (\{.*\})$/s
 // The shapes of a user and a channel id: what the gate looks up (facts.py `_USER_RE`, `_CHANNEL_RE`).
 const ID_RE = /^[UWCDG][A-Z0-9]{2,}$/
@@ -750,6 +1298,10 @@ export function reasonFacts(reason: string | undefined): Facts {
       msg: msg ? {
         by: typeof msg.by === 'string' ? msg.by : undefined, bot: msg.bot === true,
         text: typeof msg.text === 'string' ? msg.text : undefined,
+        // where the preview is a cut: the length of the whole text; for a delete the whole text, as the door read it
+        len: typeof msg.len === 'number' && Number.isFinite(msg.len) ? msg.len : undefined,
+        full: typeof msg.full === 'string' ? msg.full : undefined,
+        truncated: msg.truncated === true ? true : undefined,
       } : undefined,
       msg_error: typeof o.msg_error === 'string' ? o.msg_error : undefined,
     }
@@ -810,6 +1362,11 @@ function whenText(postAt: unknown, lang: Lang): string | null {
  *  becomes» for a topic, a description, a rename · when · the text · every param no line above showed ·
  *  the door line.
  *
+ *  Two of these lines are cuts that say so. Of more than `NAMES_SHOWN` people the card names the first ones and
+ *  counts the rest; the module prints every name above the card. The line of the message's text holds at most
+ *  `QUOTE_CAP` characters and says how much of the text that is; for a delete the module prints the whole message
+ *  above the card (`quoteLines`).
+ *
  *  User and channel ids become names through the gate's `facts:` line. An id the gate looked up and could
  *  not resolve is marked; a token in an id param that is no id is marked too, so a caller's word cannot
  *  read as a name; an id the gate did not look up (a user group, a file, a reason without facts) stays as
@@ -836,8 +1393,9 @@ export function planTransitionalCard(method: string, params: AnyParams, asBot: b
   }
   const people = (ids: string[]): string => {
     const shown = ids.slice(0, NAMES_SHOWN).map(name).join(', ')
-    return ids.length > NAMES_SHOWN ? `${shown} ${fmt(t.andMore!, { n: ids.length - NAMES_SHOWN })}` : shown
+    return ids.length > NAMES_SHOWN ? `${shown} ${fmt(t.andMore!, { n: ids.length - NAMES_SHOWN, total: ids.length })}` : shown
   }
+  const above: AbovePrint[] = []
 
   const users = idList(params.users)
   const key = method === 'conversations.open'
@@ -868,18 +1426,27 @@ export function planTransitionalCard(method: string, params: AnyParams, asBot: b
   if (users.length) used.add('users')
   if (typeof params.user === 'string') used.add('user')
   const role = own(WHO_ROLE, method)
+  if (who.length > NAMES_SHOWN) {
+    // the card names `NAMES_SHOWN` of them and points to this print: every name, `NAMES_ROW` on a row
+    const all = who.map(name)
+    const rows: string[] = []
+    for (let k = 0; k < all.length; k += NAMES_ROW) add(rows, logLines(all.slice(k, k + NAMES_ROW).join(', ')))
+    above.push({ what: t.partPeople!, rows: [fmt(t.fullPeopleHead!, { y: who.length, x: NAMES_SHOWN }), ...rows] })
+  }
   if (who.length && !role) place.push(`${t.user} ${people(who)}`)
-  const ts = params.timestamp ?? params.ts
-  let quote: string | null = null
+  // The message that the call points at. A delete names it by `ts`, as the gate reads it (facts.py MESSAGE_TS); any
+  // other method by `timestamp`, else by `ts`. Only the key that this line took counts as shown: where the call holds
+  // the other one too, it stands under «Parameters».
+  const tsKey = method === 'chat.delete' ? 'ts' : params.timestamp !== undefined && params.timestamp !== null ? 'timestamp' : 'ts'
+  const ts = params[tsKey]
+  let quote: string[] = []
   if (typeof ts === 'string' || typeof ts === 'number') {
-    used.add('timestamp')
-    used.add('ts')
+    used.add(tsKey)
     const at = messageTime(ts, lang)
     const by = facts.msg?.by ? oneLine(facts.msg.by) : facts.msg?.bot ? t.bot! : ''
     place.push((at ? fmt(t.messageAt!, { when: at }) : `${t.message} ${oneLine(String(ts))}`) + (by ? ` (${by})` : ''))
-    const text = facts.msg?.text ? oneLine(facts.msg.text) : ''
-    if (facts.msg) quote = text ? `«${text}»` : t.msgNoText!
-    else if (facts.msg_error) quote = `${BAD} ${t.msgUnread}`
+    if (facts.msg) quote = quoteLines(facts.msg, indent, t, above)
+    else if (facts.msg_error) quote = [`${indent}${BAD} ${t.msgUnread}`]
   }
   if (typeof params.thread_ts === 'string') {
     place.push(fmt(t.inThread!, { ts: messageTime(params.thread_ts, lang) ?? oneLine(params.thread_ts) }))
@@ -921,7 +1488,7 @@ export function planTransitionalCard(method: string, params: AnyParams, asBot: b
   const head = [
     `${t.action}${what} · ${asBot ? t.byBot : t.byYou}`,
     ...(place.length ? [`${t.where}${place.join(' · ')}`] : []),
-    ...(quote ? [`${indent}${quote}`] : []),
+    ...quote,
     ...(who.length && role ? [`${t[role]}${people(who)}`] : []),
     ...(note ? [`${indent}${note}`] : []),
     ...change,
@@ -933,7 +1500,7 @@ export function planTransitionalCard(method: string, params: AnyParams, asBot: b
   const middle = [...(rest.length ? ['', t.paramsHead!, ...rest] : []), ...gateLine]
   const fullMiddle = [...(restWhole.length ? ['', t.paramsHead!, ...restWhole] : []), ...gateLine]
   const planned = planParts(head, text, '', middle, doorLines, lang, fullMiddle)
-  return cutParams.length ? { ...planned, params: cutParams } : planned
+  return withCuts(planned, cutParams, above)
 }
 
 /** One param the card has no line for: ids by name, anything else on one line, at most `cap` characters (`.length`). A cut
@@ -945,11 +1512,7 @@ function paramText(key: string, v: unknown, name: (id: string) => string, t: Rec
     const ids = idList(v)
     if (ids.length) return ids.map(name).join(', ')
   }
-  const flat = oneLine(typeof v === 'string' ? v : JSON.stringify(v) ?? String(v))
-  if (flat.length <= cap) return flat
-  const head = headOf(flat, cap).trimEnd()
-  cut?.push({ key: oneLine(key), value: flat, shown: head.length })
-  return head + '… ' + fmt(t.more!, { n: flat.length - head.length })
+  return cutFlat(oneLine(key), oneLine(typeof v === 'string' ? v : JSON.stringify(v) ?? String(v)), t, cap, cut)
 }
 
 /** The language of a built card (its last line is the question). */
@@ -976,26 +1539,29 @@ export function fullCardLog(full: string, lang: Lang): string[] {
   return [fmt(L[lang].fullCardHead!, { y: askLength(full), cap: ASK_CAP }), ...logLines(full)]
 }
 
-/** The lines printed above a compact card for one param that it cut at `PARAM_CAP`: a head line with the key, then
- *  the whole value as the card's line writes it. The card's «… N more chars — full text in the transcript above»
- *  points here. */
+/** The lines printed above a card for one line that it cut at `PARAM_CAP` (a param of a compact card; on a core card
+ *  the JSON of a block, or the other fields of a block or an attachment): a head line with the key, then the whole
+ *  value as the card's line writes it. The card's «… N more chars — full text in the transcript above» points here. */
 export function fullParamLog(p: CutParam, lang: Lang): string[] {
   return [fmt(L[lang].fullParamHead!, { key: p.key, y: p.value.length, x: p.shown }), ...logLines(p.value)]
 }
 
-/** Every row that the module prints above a card that leaves something out. Where the last guard shortened the
- *  card: the whole card. Otherwise: the whole text where the card cut it, then the whole value of each param it
- *  cut. `[]` where the card shows everything. */
+/** Every row that the module prints above a card that leaves something out. First what the head of the card cut
+ *  (`above`: the people past `NAMES_SHOWN`, the prior text of an edit, the message behind a delete). Then, where the
+ *  last guard shortened the card: the whole card. Otherwise: the whole text where the card cut it, then the whole
+ *  value of each line it cut at `PARAM_CAP`. `[]` where the card shows everything. */
 export function printRows(plan: CardPlan): string[] {
   return printParts(plan).flatMap(p => p.rows)
 }
 
-/** The same print in its parts, each named for the deny reason of a print that is too long: the whole card, or the
- *  message text and each cut param. */
+/** The same print in its parts, each named for the deny reason of a print that is too long: what the head cut,
+ *  then the whole card, or the message text and each cut line. */
 export function printParts(plan: CardPlan): { what: string; rows: string[] }[] {
   const t = L[plan.lang]
-  if (plan.full !== undefined) return [{ what: t.partCard!, rows: fullCardLog(plan.full, plan.lang) }]
+  const above = plan.above ?? []
+  if (plan.full !== undefined) return [...above, { what: t.partCard!, rows: fullCardLog(plan.full, plan.lang) }]
   return [
+    ...above,
     ...(plan.shown < plan.text.length ? [{ what: t.partText!, rows: fullTextLog(plan.text, plan.shown, plan.lang) }] : []),
     ...(plan.params ?? []).map(p => ({ what: fmt(t.partParam!, { key: p.key }), rows: fullParamLog(p, plan.lang) })),
   ]
@@ -1091,7 +1657,7 @@ export const register: Register = on => {
     const verdict = await next(e)
     if (verdict.decision !== 'ask') return verdict
     const input = (e.input ?? {}) as SlackInput
-    const method = input.method ?? ''
+    const method = typeof input.method === 'string' ? input.method : ''
     if (!method || method.startsWith('_')) return verdict
     const core = CORE_METHODS.has(method)
     // A transitional reason has no sentence in the profile's language; its language comes from the gate's `lang:` line
@@ -1110,14 +1676,17 @@ export const register: Register = on => {
       debug(`atlas-slack: approval card not shown (shortest card ${plan.over} > ${ASK_CAP})`)
       return { decision: 'deny', reason: fmt(t.denyFixed!, { n: plan.over, cap: ASK_CAP }) }
     }
-    // What the card cuts (the text, the params, or the card) goes into the transcript first: the card says it is there.
+    // What the card cuts goes into the transcript first, and the card says it is there: what its head cut (the people,
+    // the prior text, the message of a delete), then the whole card, or the text and the lines cut at `PARAM_CAP`.
     const parts = printParts(plan)
     const rows = parts.flatMap(p => p.rows)
     if (rows.length > MAX_PRINT_ROWS) {
       debug(`atlas-slack: approval card not shown (print ${rows.length} rows > ${MAX_PRINT_ROWS})`)
       // what is too long, by name; the person chooses what to do (an edit cannot be split, a part is a new send)
       const named = parts.map(p => fmt(t.partRows!, { what: p.what, n: p.rows.length })).join(', ')
-      return { decision: 'deny', reason: fmt(t.denyRows!, { parts: named, n: rows.length, max: MAX_PRINT_ROWS }) }
+      // a text that stands in Slack and is too long by itself: the model is told that no change to the call helps
+      const held = (plan.above ?? []).some(a => a.held === true && a.rows.length > MAX_PRINT_ROWS)
+      return { decision: 'deny', reason: fmt(t.denyRows!, { parts: named, n: rows.length, max: MAX_PRINT_ROWS }) + (held ? ' ' + t.denyRowsHeld : '') }
     }
     for (let i = 0; i < rows.length; i++) {
       try {

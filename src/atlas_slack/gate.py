@@ -62,6 +62,24 @@ def verdict_for(tool_input: dict, profile=None, record_sighting: bool = True) ->
 
 TEXT_INLINE = 120     # quoted inside the sentence when this short and single-line
 TEXT_BLOCK = 400      # shown in full below the sentence up to this length
+# Before every line of the message text below the sentence. The gate's own lines (`prior:`, `was:`, `checks:`,
+# the policy warning, `ledger:`, `intention:`, the technical line) start at the first column, and the card module
+# reads them from there. A line of the text never does, so it cannot read as one of them.
+TEXT_INDENT = "  "
+
+
+def _one(value) -> str:
+    """`value` on one line: every run of whitespace, with every kind of line break, becomes one space.
+
+    These values go through it before they stand on one of the gate's own lines: the keys and the values of the
+    declared checks, the keys of the remaining params, the comm id and the op id, the names of the sender and of
+    the target, the label of an upload (a file name or a title), a time that is no number, the version of the
+    policy, the reason of a prior that was not read. So none of them can start a line of the prompt (seen
+    2026-12-28: a check value with a line break put a `was:` line of its own below the gate's, and the card showed
+    it as the prior text). `describe_send` also takes every line break out of each of its own lines at the end,
+    whatever the line holds. The message text is not folded: its lines stand behind `TEXT_INDENT`, or inside the
+    sentence where it is one short line."""
+    return " ".join(str(value).split())
 
 _T = {
     "en": {"bot_voice": "Bot voice, on your request.", "person_voice": "In your voice, marked 💙 {bot}.",
@@ -88,19 +106,40 @@ def _when(post_at) -> str:
     try:
         return _t.strftime("%d.%m %H:%M %Z", _t.localtime(float(post_at)))      # the hook host's zone, named
     except (TypeError, ValueError, OverflowError):
-        return str(post_at)
+        return _one(post_at)
 
 
 TECH_WAIVED = "checks waived"   # technical-line token: the send's required checks waived by required_checks_exempt
+# The whole prior text of an edit, for the card module: one JSON line directly above the `was:` line. The `was:`
+# line stays as it is (one line, cut at TEXT_BLOCK): an older card module and the stock dialog read it. The gate
+# writes the JSON line for every chat.update (`{}` where the prior was not read), so the line above `was:` is
+# always the gate's own, never a line of the message text. TECH_PRIOR on the technical line says that this gate
+# writes it: the token sits right after the policy (and the waiver), a position that no caller's value reaches.
+PRIOR_PREFIX = "prior: "
+TECH_PRIOR = "prior json"
+
+
+def prior_line(prior: dict | None) -> str:
+    """`prior: {json}` on one line (JSON escapes every newline): the prior text as the door read it."""
+    fact: dict = {}
+    if prior and not prior.get("error"):
+        fact["text"] = prior.get("text") if isinstance(prior.get("text"), str) else ""
+        if prior.get("text_truncated"):
+            fact["truncated"] = True          # the door read the first PRIOR_TEXT_MAX characters only
+    from atlas_slack.facts import json_line
+    return PRIOR_PREFIX + json_line(fact)
 
 
 def describe_send(v: Verdict, params: dict, as_bot: bool, profile=None, names=None, op_short: str = "",
                   prior: dict | None = None) -> str:
     """The approval prompt: one human sentence, the text, one technical line (A4 "the adapter shows these fields").
 
-    Recipient by name (names.py), language from the profile. Machine detail — row, mode,
+    Recipient by name (names.py), language from the profile. Every line of the message text below the
+    sentence starts with `TEXT_INDENT`, and a value of the caller on one of the gate's own lines stands on
+    one line (`_one`): the lines that start at the first column are the gate's own. Machine detail — row, mode,
     profile, origin, empty checks — lives in the journal, not in the prompt. `chat.update`
-    adds a `was:` line (the message before the edit, one line, ≤ 400 chars); `files.uploadV2`
+    adds a `was:` line (the message before the edit, one line, ≤ 400 chars) and, directly above it, a
+    `prior:` JSON line with the whole prior text for the card module (`prior_line`); `files.uploadV2`
     says `📎 <name> (<size>)` and treats `initial_comment` as the text.
     """
     from atlas_slack.names import Names
@@ -111,6 +150,7 @@ def describe_send(v: Verdict, params: dict, as_bot: bool, profile=None, names=No
     bot = names.user(profile.bot_user_id, prefer_bot=True) or t["bot"]
     sender = bot if as_bot else (names.user(profile.person_user_id) or t["you"])
     target, _ = names.channel(v.channel, as_bot, (p.get("target") or {}).get("users"))
+    bot, sender, target = _one(bot), _one(sender), _one(target)
     if params.get("thread_ts"):
         target += t["thread"]
     if str(params.get("reply_broadcast", "")).lower() in ("true", "1"):
@@ -120,16 +160,17 @@ def describe_send(v: Verdict, params: dict, as_bot: bool, profile=None, names=No
     if v.method == "chat.update":
         target += t["edit"].format(when=_when(params.get("ts")))
     elif v.method == "chat.postEphemeral":
-        target += t["ephemeral"].format(user=names.user(params.get("user"), prefer_bot=as_bot) or params.get("user"))
+        target += t["ephemeral"].format(user=_one(names.user(params.get("user"), prefer_bot=as_bot) or params.get("user")))
     elif v.method == "chat.meMessage":
         target += t["me"]
     upload = v.method == "files.uploadV2"
     text_key = "initial_comment" if upload else "text"
     text = params.get(text_key) if isinstance(params.get(text_key), str) else ""
-    inline = text and len(text) <= TEXT_INLINE and "\n" not in text
+    # inside the sentence only where it is one line by every kind of line break
+    inline = text and len(text) <= TEXT_INLINE and text.splitlines() == [text]
     if upload:
         from atlas_slack import shaping as _shaping
-        what = f"📎 {_shaping.upload_label(params)}"
+        what = f"📎 {_one(_shaping.upload_label(params))}"
         if text:
             what += f" + “{text}”" if inline else f" + {t['comment_below']} ({len(text)} {t['chars']})"
     else:
@@ -140,17 +181,23 @@ def describe_send(v: Verdict, params: dict, as_bot: bool, profile=None, names=No
         parts.append(t["resend"])
     parts.append(t["send"])
     lines = [" ".join(parts)]
+    as_is: set[int] = set()        # entries that keep their own text: the block of the message text, the `prior:` JSON
     if text and not inline:
-        lines.append(text if len(text) <= TEXT_BLOCK else text[:TEXT_BLOCK] + f"… ({len(text)} {t['chars']})")
+        shown = text if len(text) <= TEXT_BLOCK else text[:TEXT_BLOCK] + f"… ({len(text)} {t['chars']})"
+        # split at every kind of line break: a carriage return or a line separator starts no line without the indent
+        lines.append("\n".join(TEXT_INDENT + part for part in shown.splitlines()))
+        as_is.add(len(lines) - 1)
     if v.method == "chat.update":
         from atlas_slack.prior import one_line
+        lines.append(prior_line(prior))          # always: the line above `was:` is the gate's own
+        as_is.add(len(lines) - 1)
         if prior and not prior.get("error"):
             lines.append(t["was"] + one_line(prior.get("text") or "", TEXT_BLOCK))
         else:
-            lines.append(t["was_unread"].format(why=(prior or {}).get("error") or "no read"))
+            lines.append(t["was_unread"].format(why=_one((prior or {}).get("error") or "no read")))
     checks = p.get("checks") or {}
     if checks:
-        lines.append("checks: " + ", ".join(f"{k}={checks[k]}" for k in sorted(checks)))
+        lines.append("checks: " + ", ".join(f"{_one(k)}={_one(checks[k])}" for k in sorted(checks, key=str)))
     if v.policy_state == "builtin":
         lines.append(t["no_policy"])
     # The ledger behind the comm_id: the audit pass as a fact the door read, not a claim (0.5.2).
@@ -162,25 +209,31 @@ def describe_send(v: Verdict, params: dict, as_bot: bool, profile=None, names=No
     except Exception:            # the ledger line is a courtesy; the prompt must always be issued
         lines.append(t["ledger_unread"])
     names.save()
-    tech = [f"class {v.cls}", f"policy {v.policy_version}"]
+    tech = [f"class {v.cls}", f"policy {_one(v.policy_version)}"]
     from atlas_slack.policy import WAIVER_PREFIX
     if any(w.startswith(WAIVER_PREFIX) for w in v.warnings):
         # 0.8.2: the policy, not a check, let it pass (required_checks_exempt). On the technical line — the last
         # line, always the gate's own — so a message text cannot forge it; the card reads it from there.
         tech.append(TECH_WAIVED)
+    if v.method == "chat.update":
+        tech.append(TECH_PRIOR)       # before every caller-supplied value of the line: the card reads it by position
     if p.get("comm_id"):
-        tech.append(f"comm {p['comm_id']}")
+        tech.append(f"comm {_one(p['comm_id'])}")
     if op_short:
-        tech.append(f"op {op_short}")
+        tech.append(f"op {_one(op_short)}")
     if isinstance(params.get("blocks"), list):
         tech.append(f"blocks {len(params['blocks'])}")
     if p.get("file_sha256"):
         tech.append("sha256 " + ",".join(h[:8] for h in p["file_sha256"]))
     extra = sorted(k for k in params if k not in _SHOWN_PARAMS)
     if extra:
-        tech.append("params " + ",".join(extra))
+        tech.append("params " + ",".join(_one(k) for k in extra))
     lines.append(" · ".join(tech))
-    return "\n".join(lines)
+    # Each line of the gate's own goes out as one line, whatever it holds: a value with a line break that reached a
+    # line unfolded (an op id, a ledger field) cannot start a line of its own. Two entries keep their text: the
+    # block of the message text, whose lines stand behind TEXT_INDENT, and the `prior:` line, which is JSON and
+    # holds no line feed.
+    return "\n".join(line if i in as_is else " ".join(line.splitlines()) for i, line in enumerate(lines))
 
 
 def _journal_refusal(profile, journal, method: str, as_bot: bool, code: str) -> None:
@@ -403,6 +456,18 @@ def hook_output(data: dict, profile=None, prior_reader=None) -> dict:
     return _emit("ask", reason, updated)
 
 
+def _printable(out: dict) -> str:
+    """The hook's answer as JSON text that stdout takes. A lone half of a surrogate pair cannot be written as
+    UTF-8, and a message that the door read can hold one (the prompt of an edit and the facts of a delete carry
+    up to `prior.PRIOR_TEXT_MAX` characters of it). Then every non-ASCII character goes out as an escape."""
+    text = json.dumps(out, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = json.dumps(out)
+    return text
+
+
 def run_cc_hook() -> None:
     try:
         data = json.load(sys.stdin)
@@ -413,7 +478,7 @@ def run_cc_hook() -> None:
         out = hook_output(data if isinstance(data, dict) else {})
     except Exception as e:  # never crash the hook: a crash would let the call through the normal flow
         out = _emit("ask", f"atlas-slack gate error ({type(e).__name__}: {e}) — confirm manually")
-    print(json.dumps(out, ensure_ascii=False))
+    print(_printable(out))
 
 
 # ------------------------------------------------------------------- the card under a policy tier

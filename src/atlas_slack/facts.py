@@ -13,12 +13,18 @@ last line of the ask reason:
   on one line of at most `NAME_MAX` characters, through
   `names.py`: profile override → 24 h cache → one live read. At most `MAX_USERS` people and
   `MAX_CHANNELS` channels are looked up; an id in neither list was not looked up, and the card
-  shows it as it is.
+  shows it as it is. Of more than 12 people of a call the card names the first 12, and the card
+  module prints every name into the transcript above the card.
 - `was` — the channel's topic, purpose or name before `conversations.setTopic` / `setPurpose` /
   `rename` replaces it (one `conversations.info`, never cached: it is the state now). `was_error`
   when that read did not happen.
 - `msg` — the message a reaction, a pin or a delete points at: its author and one line of its text
-  (one `conversations.replies`, `limit: 1`). `msg_error` when that read did not happen.
+  (one `conversations.replies`, `limit: 1`). `msg_error` when that read did not happen. Where that
+  line is a cut, `len` is the length of the whole text (UTF-16 units, the unit of the card's own
+  counts). For a delete (`FULL_TEXT`) `full` is the text as the door read it, line breaks kept: the
+  card module quotes it by its own count, and prints it into the transcript above the card where
+  its quote is a cut. `truncated` says that the door read only the first `prior.PRIOR_TEXT_MAX`
+  characters; `len` is then Slack's whole text in characters.
 
 Reads only, best effort, bounded by `BUDGET_S` for one card: past it the live reads stop and the
 cache still answers. Nothing here decides. The verdict is the policy's; a failed read costs a name
@@ -33,7 +39,7 @@ import re
 import time
 
 BUDGET_S = 8.0        # live reads for one card; a read that started inside it may still take its own 3 s
-MAX_USERS = 12        # people looked up for one card: the card names that many and counts the rest
+MAX_USERS = 100       # people looked up for one card; of more than 12 the card names 12 and every name is printed above it
 MAX_CHANNELS = 4      # channel ids looked up for one card
 PREVIEW_MAX = 200     # one line of the message behind a reaction, a pin or a delete
 STATE_MAX = 400       # a topic or a purpose as it stands (Slack caps both at 250)
@@ -52,6 +58,10 @@ STATE_FIELDS = {"conversations.setTopic": "topic", "conversations.setPurpose": "
 # method → the param with the ts of the message it points at
 MESSAGE_TS = {"reactions.add": "timestamp", "reactions.remove": "timestamp", "pins.add": "timestamp",
               "pins.remove": "timestamp", "chat.delete": "ts"}
+# Methods whose card gets the text of the message for a print above the card: all of it that the door read
+# (`prior.PRIOR_TEXT_MAX` characters at most). A delete removes the text, so the person can read it first.
+# A reaction and a pin leave the message as it is: the preview only says which one.
+FULL_TEXT = ("chat.delete",)
 
 
 def param_ids(params: dict) -> list[tuple[str, str]]:
@@ -81,6 +91,11 @@ def _cut(text: str, cap: int) -> str:
     """One line, at most `cap` characters."""
     s = " ".join((text or "").split())
     return s if len(s) <= cap else s[:cap].rstrip() + "…"
+
+
+def _units(text: str) -> int:
+    """The length of `text` in UTF-16 units: what the card module's `.length` gives for the same text."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def card_facts(method: str, params: dict | None, as_bot: bool, profile, names=None, clock=time.monotonic) -> dict:
@@ -150,7 +165,18 @@ def card_facts(method: str, params: dict | None, as_bot: bool, profile, names=No
             if got.get("error"):
                 facts["msg_error"] = str(got["error"])[:80]
             else:
-                msg: dict = {"text": _cut(got.get("text") or "", PREVIEW_MAX)}
+                text = got.get("text") or ""
+                msg: dict = {"text": _cut(text, PREVIEW_MAX)}
+                truncated = got.get("text_truncated")
+                if truncated or len(" ".join(text.split())) > PREVIEW_MAX:
+                    # the preview is a cut: the card says how much of the text it shows
+                    msg["len"] = truncated if isinstance(truncated, int) and truncated > 0 else _units(text)
+                    if truncated:
+                        msg["truncated"] = True
+                if method in FULL_TEXT and text:
+                    # the card module cuts and counts in its own way (UTF-16 units, no marks that show nothing): it
+                    # gets the text of every delete, and decides itself what stands on the card and what it prints
+                    msg["full"] = text
                 author = names.user(got.get("user"), prefer_bot=as_bot) if got.get("user") else None
                 if author:
                     msg["by"] = _cut(author, NAME_MAX)
@@ -162,6 +188,13 @@ def card_facts(method: str, params: dict | None, as_bot: bool, profile, names=No
     return facts
 
 
+def json_line(value) -> str:
+    """Compact JSON that is one line for every reader. JSON escapes the control characters; three more line
+    breaks stay as they are in a JSON string (U+0085, U+2028, U+2029), and this writes them as escapes too."""
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return text.replace("\u0085", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
 def line(facts: dict | None) -> str:
-    """The gate's last reason line: `facts: {json}` on one line (JSON escapes every newline)."""
-    return PREFIX + json.dumps(facts or {}, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    """The gate's last reason line: `facts: {json}` on one line (`json_line`)."""
+    return PREFIX + json_line(facts or {})
