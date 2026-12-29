@@ -1737,10 +1737,12 @@ export function fullCardLog(full: string, lang: Lang): string[] {
 }
 
 /** The lines printed above a card for one thing that it cut (`CutParam`: a line cut at `PARAM_CAP`, or the text of a
- *  snippet): a head line with the key, then the whole value, one row for each of its lines as `logLines` divides
- *  them (at a line feed or a carriage return; a snippet whose lines are divided by U+2028, U+2029 or U+0085 is one
- *  row, in parts of `LOG_PART`, while the card divides it at every kind of line break). The card's «… N more
- *  chars — full text in the transcript above» and a snippet's «shown X of Y characters» point here. */
+ *  snippet): a head line with the key, then the whole value as `logLines` divides it: a new row at a line feed or a
+ *  carriage return, and a line longer than `LOG_PART` (in the module's count) in several rows. A snippet whose lines
+ *  are divided by U+2028, U+2029 or U+0085 is one line here, while the card divides it at each break of `BREAK`.
+ *  This is the print of the value by itself: where the last guard shortened the card, `fullCardLog` prints the whole
+ *  card, and a snippet stands in it as the card divides it. The card's «… N more chars — full text in the
+ *  transcript above» and a snippet's «shown X of Y characters» point here. */
 export function fullParamLog(p: CutParam, lang: Lang): string[] {
   return [fmt(L[lang].fullParamHead!, { key: p.key, y: p.value.length, x: p.shown }), ...logLines(p.value)]
 }
